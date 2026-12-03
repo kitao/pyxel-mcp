@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from mcp.types import CallToolResult, ImageContent, TextContent
+from PIL import Image
 
 from pyxel_mcp import server
 from pyxel_mcp.contracts import ImageResult, PaletteResult, RunResult
@@ -518,6 +519,26 @@ async def test_every_tool_round_trips_through_the_sdk(tmp_path):
         assert reply.is_error is (not expected_ok), (name, arguments, reply.content)
         assert reply.structured_content["ok"] is expected_ok, (name, arguments)
         assert json.loads(reply.content[0].text) == reply.structured_content
+
+
+async def test_diff_frames_detects_alpha_only_changes(tmp_path):
+    before = tmp_path / "opaque.png"
+    after = tmp_path / "transparent.png"
+    Image.new("RGB", (2, 2), "red").save(before)
+    frame = Image.new("RGBA", (2, 2), (255, 0, 0, 255))
+    frame.save(after)
+    arguments = {"frame_a": str(before), "frame_b": str(after)}
+
+    same = await mcp.call_tool("diff_frames", arguments)
+    assert same.structured_content["identical"] is True
+
+    frame.putpixel((1, 0), (255, 0, 0, 0))
+    frame.save(after)
+    changed = await mcp.call_tool("diff_frames", arguments)
+    assert changed.structured_content["identical"] is False
+    assert changed.structured_content["changed_pixels"] == 1
+    assert changed.structured_content["ratio"] == 0.25
+    assert changed.structured_content["region"] == {"x": 1, "y": 0, "w": 1, "h": 1}
 
 
 def test_until_stops_on_first_matching_frame():
