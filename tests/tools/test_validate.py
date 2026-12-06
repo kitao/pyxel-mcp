@@ -626,3 +626,91 @@ def test_palette_rebinding_and_whitespace_in_pixel_rows(tmp_path):
         (2, "anti_pattern.palette_assignment"),
         (5, "anti_pattern.ragged_image_set"),
     ]
+
+
+def _categories(tmp_path, source: str) -> list[tuple[int, str]]:
+    script = tmp_path / "game.py"
+    script.write_text(source)
+    return [
+        (i["line"], i["category"])
+        for i in validate_run({"script": str(script)})["issues"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "api", ["elli(1, 1, 4, 4, 7)", "fill(0, 0, 7)", "ellib(1, 1, 4, 4, 7)"]
+)
+def test_cls_missing_covers_pyxel_3_drawing_apis(tmp_path, api):
+    source = (
+        "import pyxel\npyxel.init(16, 16)\n"
+        f"def draw():\n    pyxel.{api}\n"
+        "pyxel.run(lambda: None, draw)\n"
+    )
+    assert (4, "anti_pattern.cls_missing") in _categories(tmp_path, source)
+
+
+@pytest.mark.parametrize(
+    "blit",
+    [
+        "pyxel.blt(0, 0, 1, 0, 0, pyxel.width, pyxel.height)",
+        "pyxel.blt(0, 0, 1, 0, 0, w=160, h=120, colkey=None)",
+        "pyxel.blt(0, 0, 1, 0, 0, 160, 120)",
+        "pyxel.bltm(0, 0, 0, 0, 0, 256, 128)",
+    ],
+)
+def test_full_screen_opaque_blit_counts_as_clear(tmp_path, blit):
+    source = (
+        "import pyxel\n"
+        "class App:\n"
+        "    def __init__(self):\n"
+        "        pyxel.init(height=120, width=160)\n"
+        "        pyxel.run(self.update, self.draw)\n"
+        "    def update(self):\n"
+        "        pass\n"
+        "    def draw(self):\n"
+        f"        {blit}\n"
+        "        pyxel.text(4, 4, 'HI', 7)\n"
+    )
+    assert _categories(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(
+    "blit",
+    [
+        "pyxel.blt(0, 0, self.img, 0, 0, self.img.width, self.img.height)",
+        "pyxel.blt(0, 0, 0, 0, 0, 160, 120, scale=0.5)",
+        "pyxel.blt(0, 0, 0, 0, 0, 16, 16)",
+        "pyxel.blt(0, 0, 1, 0, 0, pyxel.width, pyxel.height, 0)",
+        "pyxel.blt(8, 0, 1, 0, 0, pyxel.width, pyxel.height)",
+    ],
+)
+def test_partial_or_transparent_blit_is_not_a_clear(tmp_path, blit):
+    source = (
+        "import pyxel\npyxel.init(height=120, width=160)\n"
+        f"def draw():\n    {blit}\n"
+        "pyxel.run(lambda: None, draw)\n"
+    )
+    assert (4, "anti_pattern.cls_missing") in _categories(tmp_path, source)
+
+
+def test_pyxel_atan2_counts_as_degree_api(tmp_path):
+    source = "import math\nimport pyxel\na = pyxel.atan2(1, 1)\nb = math.cos(a)\n"
+    found = _categories(tmp_path, source)
+    assert (3, "anti_pattern.degree_radian_mix") in found
+    assert (4, "anti_pattern.degree_radian_mix") in found
+
+
+def test_btn_play_behind_its_own_condition_is_not_flagged(tmp_path):
+    source = (
+        "import pyxel\nlocked = []\n"
+        "def update():\n"
+        "    if pyxel.btn(pyxel.MOUSE_BUTTON_LEFT):\n"
+        "        for i in range(3):\n"
+        "            if i not in locked:\n"
+        "                locked.append(i)\n"
+        "                pyxel.play(0, 0)\n"
+        "    if pyxel.btn(pyxel.KEY_SPACE):\n"
+        "        for i in range(3):\n"
+        "            pyxel.play(0, 1)\n"
+    )
+    assert _categories(tmp_path, source) == [(9, "anti_pattern.btn_one_shot")]

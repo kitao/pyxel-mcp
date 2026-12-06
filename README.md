@@ -73,19 +73,19 @@ Pass a local file path as `script`. The four asset readers also accept a `.pyxre
 
 | Tool | Returns |
 |---|---|
-| `lookup_api` | Installed Pyxel and Cube declarations, overloads, class members and available documentation. Use a name such as `Image.set` or `cube.Vec3.lerp`, or search by part of a name. |
+| `lookup_api` | Installed Pyxel and Cube declarations, overloads, class members and available documentation. Use a name such as `Image.set` or `cube.Vec3.lerp`, `cube` for Cube's classes, or part of a name. Exact names also list same-named APIs, such as `Image.blt` for `blt`. |
 | `validate` | Syntax errors and recognizable Pyxel code patterns, without executing. |
 | `run` | Frames from `run()`, `show()`, or a manual `flip()` loop, with scheduled input, logs, and `state`, `screen_image`, `screen_grid`, or `video` snapshots. |
 | `pyxel_info` | Installed versions, Pyxel and Cube type stub paths, bundled examples, and resource URIs. |
 | `read_palette` | Palette colors and image-bank indices in use. |
 | `read_image` | Image-bank pixels and an optional PNG render. |
 | `read_tilemap` | Tile coordinates, source bank, usage counts, bounds, and an optional PNG. Set `bbox: [x, y, w, h]` in tiles for a specific selection. Up to 4,096 selected cells are returned as a grid. |
-| `read_audio` | A sound or music WAV, duration, peak amplitude, and tracker fields. Set `inline: true` to receive WAV audio in the reply (up to 4 MiB). |
+| `read_audio` | A sound or music WAV at its full length (up to 60 seconds; endless loops render 10), with duration, peak amplitude, and tracker fields. Set `inline: true` to receive WAV audio in the reply (up to 4 MiB). |
 | `diff_frames` | Pixel differences between two PNG files. |
 
 Every tool declares input and output schemas. A result includes `ok` and `errors`, with unsuccessful observations flagged as MCP tool errors. Syntax issues appear under `issues`. Inspect `log` for game output and `warnings` for capture details.
 
-Game scripts run in their own directory with their enclosing resources available. With `pyxel.run()` the MCP drives update and draw. With `pyxel.show()` it observes the displayed image. In manual loops each call to `pyxel.flip()` completes a frame. The frame budget, stop condition, and snapshots apply to all three forms. An explicit quit retains the last completed frame.
+Game scripts run in their own directory with their enclosing resources available. With `pyxel.run()` the MCP drives update and draw. With `pyxel.show()` it observes the displayed image. In manual loops each call to `pyxel.flip()` completes a frame. The frame budget, stop condition, and snapshots apply to all three forms. An explicit `pyxel.quit()` or `pyxel.reset()` ends the run and retains the last completed frame. When the harness handles a timeout, it returns completed frames and their snapshots. On macOS and Linux, an interrupted Python callback also gets a traceback showing where it stopped.
 
 Use `inline: true` for a single screen snapshot, asset PNG, or WAV to receive the media without choosing an output path. The server also returns the temporary file path for follow-up tools. A reply embeds up to 12 PNGs.
 
@@ -158,6 +158,7 @@ uvx --refresh-package pyxel-mcp --refresh-package pyxel pyxel-mcp install
 
 - If tools do not appear, look for the `starting - 9 tools` diagnostic and restart the client.
 - If `run` fails, inspect `errors`, `exit_status`, and `log`.
+- If `run` times out, inspect the traceback when available. Increase `timeout` for longer observations. On Windows, a callback that never returns can require terminating the subprocess, which discards its observations.
 - If a script cannot find an asset, check the path relative to the script file, not to the client's working directory.
 - If a validation category is unfamiliar, read `pyxel://validation-patterns`.
 

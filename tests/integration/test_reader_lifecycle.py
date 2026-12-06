@@ -86,8 +86,20 @@ def test_reader_quit_before_checkpoint_is_structured_error(
     result = _invoke(reader, script, tmp_path)
     assert result["ok"] is False
     assert result["errors"][0]["phase"] == "script_import"
-    assert "quit before" in result["errors"][0]["message"]
+    assert "pyxel.quit() before" in result["errors"][0]["message"]
     assert not any(path.suffix in {".png", ".wav"} for path in tmp_path.iterdir())
+
+
+def test_reader_reset_before_checkpoint_does_not_restart_the_process(tmp_path):
+    script = tmp_path / "reset.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\npyxel.reset()\n"
+        "pyxel.run(lambda: None, lambda: None)\n"
+    )
+    result = _invoke("read_palette", script, tmp_path)
+    assert result["ok"] is False
+    assert result["errors"][0]["phase"] == "script_import"
+    assert "pyxel.reset() before" in result["errors"][0]["message"]
 
 
 @pytest.mark.parametrize("reader", READERS)

@@ -22,6 +22,11 @@ class QuitRequested(BaseException):
     """The script requested an orderly end without terminating the harness."""
 
 
+# Stop requests the harness turns into an orderly end of observation.
+# pyxel.reset() would otherwise re-execute the harness process itself.
+STOP_CALLS = ("pyxel.quit()", "pyxel.reset()")
+
+
 @dataclass
 class PreLoopState:
     """Captured at the pre-loop checkpoint."""
@@ -31,6 +36,16 @@ class PreLoopState:
     app_instance: object | None = None  # update_callback.__self__ if bound; else None
     run_called: bool = False
     quit_requested: bool = False
+    stop_call: str = STOP_CALLS[0]  # which call requested the stop
+
+    def stop_notice(self, frames: int) -> str:
+        notice = (
+            f"script called {self.stop_call}; "
+            f"stopped after {frames} completed frame(s)."
+        )
+        if self.stop_call == "pyxel.reset()":
+            notice += " The restart is not emulated."
+        return notice
 
     def require_run_called(self) -> None:
         if not self.run_called:
@@ -54,7 +69,8 @@ def headless_pyxel(
     then raise ObservationFinished to stop the surrounding script. This keeps
     resources surrounding pyxel.run alive while the observation runs. Without
     on_run, only capture callbacks for callers that drive them separately.
-    pyxel.quit raises QuitRequested instead of terminating the process.
+    pyxel.quit and pyxel.reset raise QuitRequested instead of terminating or
+    re-executing the process.
 
     pyxel.init is also patched to inject headless=True and silently skip
     re-initialization when Pyxel is already initialized (width > 0). An
@@ -84,9 +100,13 @@ def headless_pyxel(
             on_run(state)
             raise ObservationFinished
 
-    def _request_quit():
-        state.quit_requested = True
-        raise QuitRequested
+    def _stop_requester(call: str) -> Callable[[], None]:
+        def request_stop():
+            state.quit_requested = True
+            state.stop_call = call
+            raise QuitRequested
+
+        return request_stop
 
     def _idle():
         pass
@@ -113,6 +133,7 @@ def headless_pyxel(
     saved_run = pyxel.run
     saved_init = pyxel.init
     saved_quit = pyxel.quit
+    saved_reset = pyxel.reset
     saved_video_env = os.environ.get("SDL_VIDEODRIVER")
     saved_audio_env = os.environ.get("SDL_AUDIODRIVER")
     os.environ["SDL_VIDEODRIVER"] = "dummy"
@@ -138,6 +159,10 @@ def headless_pyxel(
         # than real-time playback. Game logic that reads pyxel.frame_count is
         # unaffected (run.py sets it explicitly each iteration).
         init_args.arguments["fps"] = 10000
+        # Pyxel keeps fps * capture_sec screens for screencasts. At the forced
+        # fps that buffer would grow by a full screen copy every frame, and its
+        # timing would be meaningless anyway; video snapshots replace it.
+        init_args.arguments["capture_sec"] = 0
         # pyxel.init chdirs to the directory of the file that called it. Seen
         # from Pyxel that file is this wrapper, so redo the move for the real
         # caller, exactly where `python game.py` would have ended up.
@@ -157,7 +182,8 @@ def headless_pyxel(
         pyxel.flip = _flip
     pyxel.init = _headless_init
     pyxel.run = _capture_run
-    pyxel.quit = _request_quit
+    pyxel.quit = _stop_requester(STOP_CALLS[0])
+    pyxel.reset = _stop_requester(STOP_CALLS[1])
     try:
         yield state
     finally:
@@ -166,6 +192,7 @@ def headless_pyxel(
         pyxel.run = saved_run
         pyxel.init = saved_init
         pyxel.quit = saved_quit
+        pyxel.reset = saved_reset
         if saved_video_env is None:
             os.environ.pop("SDL_VIDEODRIVER", None)
         else:

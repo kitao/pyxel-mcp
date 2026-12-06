@@ -57,8 +57,13 @@ def _index() -> dict[str, list[str]]:
 
     for module in ("pyxel", "pyxel.cube"):
         tree = ast.parse(stub_path(module).read_text(encoding="utf-8"))
+        symbols[module] = [f"module {module}"]
         collect(tree.body, module)
     return symbols
+
+
+def _leaf(name: str) -> str:
+    return name.rsplit(".", 1)[-1]
 
 
 def lookup(name: str) -> dict:
@@ -86,22 +91,36 @@ def lookup(name: str) -> dict:
             children = [
                 s.removeprefix(key + ".") for s in symbols if s.startswith(key + ".")
             ]
+            # Same-named APIs elsewhere, e.g. Image.blt and Tilemap.blt for blt.
+            matches = [key] + [
+                s for s in symbols if s != key and _leaf(s) == _leaf(key)
+            ]
             return {
                 "ok": True,
                 "errors": [],
                 "name": key,
-                "match_count": 1,
-                "matches": [key],
+                "match_count": len(matches),
+                "matches": matches,
                 "declarations": symbols[key] + symbols.get(key + ".__init__", []),
-                "members": [child for child in children if not child.startswith("_")],
+                "members": [
+                    child
+                    for child in children
+                    if "." not in child and not child.startswith("_")
+                ],
             }
 
     needle = query.casefold()
     matches = [
-        s
-        for s in symbols
-        if needle in s.casefold() and not s.split(".")[-1].startswith("_")
+        s for s in symbols if needle in s.casefold() and not _leaf(s).startswith("_")
     ]
+    # Exact leaf names first, then leaf prefixes, then shallower names.
+    matches.sort(
+        key=lambda s: (
+            _leaf(s).casefold() != needle,
+            not _leaf(s).casefold().startswith(needle),
+            s.count("."),
+        )
+    )
     return {
         "ok": True,
         "errors": [],

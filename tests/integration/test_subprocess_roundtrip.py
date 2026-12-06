@@ -1,4 +1,6 @@
 import json
+import re
+import signal
 import subprocess
 import sys
 
@@ -478,3 +480,159 @@ def test_bundled_platformer_can_stop_on_its_module_level_player():
     assert waiting["snapshots"][0]["values"]["__main__.player.x"] == 0
     assert moving["ok"] and moving["until_met"] is True and moving["frame_count"] < 30
     assert moving["snapshots"][0]["values"]["__main__.player.x"] >= 5
+
+
+def test_reset_stops_like_quit_instead_of_restarting_the_harness(tmp_path):
+    script = tmp_path / "reset.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\nn = 0\n"
+        "def update():\n"
+        "    global n\n"
+        "    n += 1\n"
+        "    if n == 4:\n"
+        "        pyxel.reset()\n"
+        "pyxel.run(update, lambda: pyxel.cls(n))\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 30,
+            "snapshots": [{"kind": "state", "frame": "end", "attrs": ["n"]}],
+        },
+    )
+    assert result["ok"], result["errors"]
+    assert result["frame_count"] == 3
+    assert "pyxel.reset()" in result["log"]
+    assert "not emulated" in result["log"]
+    assert result["snapshots"][0]["values"] == {"n": 3}
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
+def test_hung_update_times_out_with_completed_frames_and_location(tmp_path):
+    script = tmp_path / "hang.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\nn = 0\n"
+        "def update():\n"
+        "    global n\n"
+        "    n += 1\n"
+        "    while n > 5:\n"
+        "        pass\n"
+        "pyxel.run(update, lambda: pyxel.cls(n % 16))\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 100,
+            "timeout": 1,
+            "snapshots": [
+                {"kind": "state", "frame": "end", "attrs": ["n"]},
+                {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]},
+            ],
+        },
+    )
+    assert result["ok"] is False
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 5
+    error = result["errors"][0]
+    assert error["phase"] == "game_loop" and error["frame"] == 5
+    assert re.search(r'hang\.py", line [78], in update', error["traceback"])
+    assert "_expire" not in error["traceback"]
+    state, grid = result["snapshots"]
+    assert state["values"] == {"n": 5}
+    assert grid["grid"] == [[5]]
+
+
+def test_frame_budget_beyond_timeout_returns_partial_run(tmp_path):
+    script = tmp_path / "long.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\nn = 0\n"
+        "def update():\n"
+        "    global n\n"
+        "    n += 1\n"
+        "pyxel.run(update, lambda: pyxel.cls(1))\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 1_000_000,
+            "timeout": 1,
+            "until": "n < 0",
+            "snapshots": [{"kind": "state", "frame": "end", "attrs": ["n"]}],
+        },
+    )
+    assert result["exit_status"] == "timeout"
+    assert result["until_met"] is False
+    assert 0 < result["frame_count"] < 1_000_000
+    assert result["snapshots"][0]["values"] == {"n": result["frame_count"]}
+    assert result["errors"][0]["phase"] == "game_loop"
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
+def test_hung_import_times_out_as_script_import(tmp_path):
+    script = tmp_path / "import_hang.py"
+    script.write_text("import pyxel\npyxel.init(8, 8)\nwhile True:\n    pass\n")
+    result = _run("run", {"script": str(script), "frames": 10, "timeout": 1})
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 0 and result["snapshots"] == []
+    assert result["errors"][0]["phase"] == "script_import"
+    assert result["errors"][0]["path"] == str(script.resolve())
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
+def test_hung_manual_loop_keeps_last_presented_frame(tmp_path):
+    script = tmp_path / "flip_hang.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\nfor n in range(3):\n"
+        "    pyxel.cls(n + 1)\n    pyxel.flip()\n"
+        "while True:\n    pass\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 10,
+            "timeout": 1,
+            "snapshots": [
+                {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]}
+            ],
+        },
+    )
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 3
+    assert result["snapshots"][0]["grid"] == [[3]]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
+@pytest.mark.parametrize("when", [2, "end"])
+def test_timeout_in_state_getter_keeps_matching_end_frame(tmp_path, when):
+    script = tmp_path / "getter.py"
+    script.write_text(
+        "import time, pyxel\n"
+        "class App:\n"
+        "    n = 0\n"
+        "    def update(self): self.n += 1\n"
+        "    @property\n"
+        "    def slow(self): time.sleep(30)\n"
+        "app = App()\npyxel.init(8, 8)\n"
+        "pyxel.run(app.update, lambda: pyxel.cls(app.n))\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 3,
+            "timeout": 1,
+            "snapshots": [
+                {"kind": "state", "frame": when, "attrs": ["slow"]},
+                {"kind": "state", "frame": "end", "attrs": ["n"]},
+            ],
+        },
+    )
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 3
+    last = result["snapshots"][-1]
+    assert last["frame"] == 2 and last["values"] == {"n": 3}
+    assert "in slow" in result["errors"][0]["traceback"]

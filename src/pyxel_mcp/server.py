@@ -230,7 +230,15 @@ def run(
     inputs: list[InputEvent] | None = None,
     snapshots: list[SnapshotRequest] | None = None,
     random_seed: NonNegativeInt | None = None,
-    timeout: PositiveInt = 10,
+    timeout: Annotated[
+        PositiveInt,
+        Field(
+            description=(
+                "Seconds to run. When the harness handles a timeout, completed "
+                "frame observations are returned with exit_status timeout."
+            )
+        ),
+    ] = 10,
     stall_window_frames: PositiveInt | None = None,
     until: NonEmptyStr | None = None,
 ) -> Annotated[CallToolResult, RunResult]:
@@ -275,9 +283,10 @@ def pyxel_info() -> Annotated[CallToolResult, PyxelInfoResult]:
 
 @mcp.tool(
     description=(
-        "Look up an installed Pyxel or Cube API by name, e.g. blt, Image.set, or "
-        "cube.Vec3.lerp. Exact names return signatures, available documentation "
-        "and class members. Partial names return up to 30 matching names."
+        "Look up an installed Pyxel or Cube API by name, e.g. blt, Image.set, "
+        "cube.Vec3.lerp, or cube. Exact names return signatures, available "
+        "documentation, class or module members, and same-named APIs elsewhere. "
+        "Partial names return up to 30 matching names, closest first."
     ),
     annotations=_annotations("Look up Pyxel API", pure=True),
     structured_output=True,

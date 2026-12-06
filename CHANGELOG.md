@@ -1,5 +1,20 @@
 # Change Log
 
+## 1.6.0
+
+- Stop on `pyxel.reset()` instead of re-executing the harness process
+- Return completed frames and end snapshots when `run` times out
+- Point timeout tracebacks at the script line that was running
+- Disable Pyxel's native screencast buffer during observation to reduce memory use on long runs
+- Treat full-screen opaque blits as clears in `cls_missing`
+- Check `elli`, `ellib`, `fill`, `blt3d`, and `bltm3d` in `cls_missing`
+- Count `pyxel.atan2` as a degree-based API in `degree_radian_mix`
+- Skip `btn_one_shot` for `pyxel.play()` behind its own condition
+- List same-named APIs and module members in `lookup_api`
+- Rank partial `lookup_api` matches by name closeness
+- Render finite sounds and music at full length, up to 60 seconds
+- Describe bundled examples from their `# desc:` headers
+
 ## 1.5.0
 
 - Require Pyxel 3.0.3. Look up Pyxel and Cube signatures, class members, and available documentation with `lookup_api`.

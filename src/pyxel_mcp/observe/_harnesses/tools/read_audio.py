@@ -2,7 +2,8 @@
 
 Renders a Pyxel sound or music slot to WAV. Delegates synthesis to Pyxel's
 built-in .save() method, then reads the WAV back to compute metadata.
-Music targets and infinitely looping sounds render a fixed 10-second window.
+Finite sounds and music render their full length up to 60 seconds; targets
+that loop forever render a fixed 10-second window.
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ _TONE_NAMES = {0: "t", 1: "s", 2: "p", 3: "n"}
 
 # Effect int → single-char string
 _EFFECT_NAMES = {0: "n", 1: "s", 2: "v", 3: "f", 4: "h", 5: "q"}
+
+# Render window for targets that loop forever, and the cap for finite ones.
+_LOOP_WINDOW_SECONDS = 10.0
+_MAX_RENDER_SECONDS = 60.0
 
 
 def _empty(error: dict) -> dict:
@@ -103,6 +108,24 @@ def _build_notes(sound) -> list[dict]:
         )
 
     return result
+
+
+def _music_seconds(music) -> float | None:
+    """Length of the longest channel sequence, or None if one loops forever."""
+    import pyxel
+
+    longest = 0.0
+    for seq in music.seqs:
+        total = 0.0
+        for index in seq:
+            if not 0 <= index < len(pyxel.sounds):
+                continue
+            seconds = pyxel.sounds[index].total_sec()
+            if seconds is None:
+                return None
+            total += seconds
+        longest = max(longest, total)
+    return longest
 
 
 def _validate_target(target: Any) -> tuple[str | None, int | None, dict | None]:
@@ -220,23 +243,29 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 warnings.append(f"music slot {slot} is empty / not populated")
 
         # --- Determine duration and write WAV ---
-        if kind == "sound":
-            duration_hint = audio_obj.total_sec()
+        if is_empty_slot:
+            duration_hint = 1.0
+        else:
+            duration_hint = (
+                audio_obj.total_sec() if kind == "sound" else _music_seconds(audio_obj)
+            )
             if duration_hint is None:
-                duration_hint = 10.0
+                duration_hint = _LOOP_WINDOW_SECONDS
                 warnings.append(
-                    "sound target loops indefinitely; rendered a fixed 10-second window"
+                    f"{kind} target loops indefinitely; rendered a fixed "
+                    f"{_LOOP_WINDOW_SECONDS:g}-second window"
                 )
             elif duration_hint <= 0:
                 is_empty_slot = True
                 duration_hint = 1.0
-        else:
-            duration_hint = 10.0  # music renders a fixed 10-second window
-            if not is_empty_slot:
+                if kind == "music":
+                    warnings.append(f"music slot {slot} is empty / not populated")
+            elif duration_hint > _MAX_RENDER_SECONDS:
                 warnings.append(
-                    "music target renders a fixed 10-second window; "
-                    "audio beyond 10 seconds is truncated"
+                    f"{kind} target lasts {duration_hint:.1f} seconds; rendered "
+                    f"the first {_MAX_RENDER_SECONDS:g} seconds"
                 )
+                duration_hint = _MAX_RENDER_SECONDS
 
         out_path = str(Path(output_path).resolve())
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)

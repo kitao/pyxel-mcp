@@ -8,7 +8,7 @@ _ROWS: list[tuple[str, str, str, str]] = [
     (
         "anti_pattern.missing_colkey",
         "info",
-        "This blit draws all source colors.",
+        "This blit draws all source colors. Full-screen backdrop blits from (0, 0) are not flagged.",
         "Pass a transparent color index when the sprite needs one.",
     ),
     (
@@ -38,7 +38,7 @@ _ROWS: list[tuple[str, str, str, str]] = [
     (
         "anti_pattern.btn_one_shot",
         "info",
-        "pyxel.btn(K) re-fires every frame the key is held — wrapping pyxel.play() in btn() retriggers the SE per frame.",
+        "pyxel.btn(K) re-fires every frame the key is held — an unguarded pyxel.play() inside `if pyxel.btn(...)` retriggers the SE per frame. Calls behind their own condition are not flagged.",
         "Use pyxel.btnp(K) for one-shot triggers (sounds, scene transitions, jumps).",
     ),
     (
@@ -56,13 +56,13 @@ _ROWS: list[tuple[str, str, str, str]] = [
     (
         "anti_pattern.cls_missing",
         "warning",
-        "The draw callback passed to pyxel.run, or a draw method it delegates to before clearing, calls a pixel-emitting API (blt, bltm, pset, line, rect, rectb, circ, circb, tri, trib, text) before pyxel.cls(), so last frame's pixels remain as ghost trails. Draw methods reached only after the clear are not checked.",
-        "Make pyxel.cls(BG) the first drawing statement of the callback, or of the draw method it hands the frame to (assignments, conditional returns, and pal/dither calls may precede it).",
+        "The draw callback passed to pyxel.run, or a draw method it delegates to before clearing, calls a pixel-emitting API (blt, bltm, blt3d, bltm3d, pset, line, rect, rectb, circ, circb, elli, ellib, tri, trib, fill, text) before pyxel.cls(), so last frame's pixels remain as ghost trails. An opaque blt/bltm from (0, 0) spanning the screen counts as the clear. Draw methods reached only after the clear are not checked.",
+        "Make pyxel.cls(BG) or a full-screen backdrop blit the first drawing statement of the callback, or of the draw method it hands the frame to (assignments, conditional returns, and pal/dither calls may precede it).",
     ),
     (
         "anti_pattern.degree_radian_mix",
         "info",
-        "Pyxel and math trigonometric functions use different angle units.",
+        "Pyxel trigonometry (sin, cos, atan2) uses degrees; math uses radians.",
         "Pick one convention per module; if you need both, convert explicitly with math.radians/degrees at the boundary.",
     ),
     (

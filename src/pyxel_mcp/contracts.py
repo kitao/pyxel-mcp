@@ -213,7 +213,8 @@ class RunResult(ObservationResult):
     exit_status: Literal["ok", "crashed", "timeout", "stalled", "invalid"] = Field(
         description=(
             "ok includes reaching the frame budget, matching until, or an explicit "
-            "pyxel.quit(). Cleanup failures are reported as crashed."
+            "pyxel.quit() or pyxel.reset(). a timeout handled in the harness keeps the frames completed "
+            "before the limit. Cleanup failures are reported as crashed."
         )
     )
     frame_count: int = Field(

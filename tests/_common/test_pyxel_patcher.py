@@ -208,3 +208,38 @@ def test_fps_override_makes_flip_near_instant():
         f"60 flips took {elapsed:.3f}s — fps override appears not applied "
         f"(real-time would be ~2.0s)"
     )
+
+
+def test_init_disables_the_native_screencast_buffer(monkeypatch):
+    """The forced fps would otherwise retain a screen copy for every frame."""
+    import pyxel
+
+    received = {}
+
+    def fake_init(
+        width,
+        height,
+        title="Pyxel",
+        fps=30,
+        quit_key=0,
+        display_scale=None,
+        capture_scale=2,
+        capture_sec=10,
+        headless=False,
+    ):
+        received.update(fps=fps, capture_sec=capture_sec, headless=headless)
+
+    monkeypatch.setattr(pyxel, "init", fake_init)
+    monkeypatch.setattr(pyxel, "width", 0, raising=False)
+    with headless_pyxel():
+        pyxel.init(16, 16, "game", 30, 0, None, 2, 10)
+    assert received == {"fps": 10000, "capture_sec": 0, "headless": True}
+
+
+def test_reset_is_an_orderly_stop():
+    import pyxel
+
+    with headless_pyxel() as state, pytest.raises(QuitRequested):
+        pyxel.reset()
+    assert state.quit_requested and state.stop_call == "pyxel.reset()"
+    assert "not emulated" in state.stop_notice(2)

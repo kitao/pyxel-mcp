@@ -16,7 +16,7 @@ Each run starts a fresh process. Pass a local file path in `script` and absolute
 
 Frames start at 0. Scheduled button sets, axis maps and mouse positions persist until replaced. Text input, wheel deltas and dropped files apply for one frame. Use `random_seed` to repeat Python and Pyxel random sequences. Use `until` for an event and request snapshots at `"end"` to inspect it. State paths and conditions start from the bound update object's attributes or the script's globals. Use `__main__.player.x` to reach script globals explicitly, including from class-based games. Cube attributes can be read by component, for example `scene.camera.transform.pos.x`.
 
-A script's `pyxel.quit()` preserves completed frames. With manual loops each `flip()` completes a frame. Cleanup errors are reported with the observations already taken. Use `inline: true` for PNG previews or rendered WAV audio. The result also gives a local path.
+A script's `pyxel.quit()` or `pyxel.reset()` ends the run and preserves completed frames; a reset is not replayed. With manual loops each `flip()` completes a frame. On timeout, inspect the completed frames, `"end"` snapshots and traceback when available. A forced subprocess termination returns no observations. Cleanup errors are reported with the observations already taken. Use `inline: true` for PNG previews or rendered WAV audio. The result also gives a local path.
 
 ## Resources
 

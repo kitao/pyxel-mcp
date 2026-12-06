@@ -82,3 +82,9 @@ def test_cube_examples_have_qualified_names_and_installed_paths():
         assert path.is_file()
         assert path.parent.name == "cube"
         assert path.stem == name
+
+
+def test_example_descriptions_come_from_pyxel_app_headers():
+    examples = {e["name"]: e for e in pyxel_info_run({})["examples"]}
+    assert examples["10_platformer"]["description"] == "A Pyxel platformer example"
+    assert examples["01_hello_pyxel"]["description"] is None

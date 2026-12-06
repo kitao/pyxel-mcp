@@ -17,17 +17,25 @@ _PIXEL_EMIT_APIS = frozenset(
     [
         "blt",
         "bltm",
+        "blt3d",
+        "bltm3d",
         "pset",
         "line",
         "rect",
         "rectb",
         "circ",
         "circb",
+        "elli",
+        "ellib",
         "tri",
         "trib",
+        "fill",
         "text",
     ]
 )
+
+# Opaque blits that can repaint the whole screen like pyxel.cls()
+_BACKDROP_APIS = frozenset(["blt", "bltm"])
 
 # assets_in_update detector
 _ASSET_CONTAINERS = frozenset(["images", "tilemaps"])
@@ -38,7 +46,7 @@ _LIST_MUTATING = frozenset(["append", "remove", "pop", "insert", "clear", "exten
 
 # degree_radian_mix detector — trig function names
 _MATH_TRIG = frozenset(["sin", "cos", "tan", "asin", "acos", "atan", "atan2"])
-_PYXEL_TRIG = frozenset(["sin", "cos"])
+_PYXEL_TRIG = frozenset(["sin", "cos", "atan2"])
 
 
 def _pyxel_api(node: ast.AST) -> str | None:
@@ -55,6 +63,73 @@ def _pyxel_api(node: ast.AST) -> str | None:
     return None
 
 
+def _screen_size(tree: ast.AST) -> tuple[int, int] | None:
+    """Return literal `pyxel.init(width, height)` arguments when present."""
+    screen = None
+    for node in ast.walk(tree):
+        if _pyxel_api(node) != "init":
+            continue
+        args = dict(zip(("width", "height"), node.args))
+        args.update((kw.arg, kw.value) for kw in node.keywords)
+        width, height = args.get("width"), args.get("height")
+        if not all(
+            isinstance(v, ast.Constant) and type(v.value) is int
+            for v in (width, height)
+        ):
+            return None
+        size = (width.value, height.value)
+        if screen is not None and screen != size:
+            return None
+        screen = size
+    return screen
+
+
+def _covers(node: ast.AST | None, axis: str, screen: int | None) -> bool:
+    if isinstance(node, ast.Attribute):
+        return (
+            isinstance(node.value, ast.Name)
+            and node.value.id == "pyxel"
+            and node.attr == axis
+        )
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return screen is not None and node.value >= screen
+    return False
+
+
+def _is_backdrop_blit(node: ast.AST, screen: tuple[int, int] | None) -> bool:
+    """Recognize an opaque, untransformed blit with screen-sized extents."""
+    api = _pyxel_api(node)
+    if api not in _BACKDROP_APIS:
+        return False
+    source = "img" if api == "blt" else "tm"
+    names = ("x", "y", source, "u", "v", "w", "h", "colkey", "rotate", "scale")
+    if len(node.args) > len(names) or any(
+        isinstance(v, ast.Starred) for v in node.args
+    ):
+        return False
+    args = dict(zip(names, node.args))
+    for kw in node.keywords:
+        if kw.arg not in names or kw.arg in args:
+            return False
+        args[kw.arg] = kw.value
+    if not all(name in args for name in names[:7]):
+        return False
+    for name, default in (
+        ("x", 0),
+        ("y", 0),
+        ("colkey", None),
+        ("rotate", 0),
+        ("scale", 1),
+    ):
+        value = args.get(name)
+        if value is not None and not (
+            isinstance(value, ast.Constant) and value.value == default
+        ):
+            return False
+    width, height = screen if screen else (None, None)
+    return _covers(args["w"], "width", width) and _covers(args["h"], "height", height)
+
+
 def _make_issue(
     severity: str, line: int, col: int | None, category: str, message: str
 ) -> dict[str, Any]:
@@ -67,6 +142,9 @@ def _make_issue(
     }
 
 
+_SCOPES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
 def _walk_excluding_scopes(node: ast.AST):
     """ast.walk variant that does NOT descend into nested scope-introducing nodes
     (ClassDef, FunctionDef, AsyncFunctionDef, Lambda). Use when an analysis
@@ -75,9 +153,7 @@ def _walk_excluding_scopes(node: ast.AST):
     """
     for child in ast.iter_child_nodes(node):
         yield child
-        if not isinstance(
-            child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-        ):
+        if not isinstance(child, _SCOPES):
             yield from _walk_excluding_scopes(child)
 
 
@@ -100,6 +176,7 @@ def _detect_syntax(source: str) -> tuple[list[dict[str, Any]], ast.AST | None]:
 def _detect_missing_colkey(tree: ast.AST) -> list[dict[str, Any]]:
     """pyxel.blt called without `colkey=` — sprite background will be opaque."""
     issues: list[dict[str, Any]] = []
+    screen = _screen_size(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -107,6 +184,8 @@ def _detect_missing_colkey(tree: ast.AST) -> list[dict[str, Any]]:
         if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
             continue
         if func.value.id != "pyxel" or func.attr != "blt":
+            continue
+        if _is_backdrop_blit(node, screen):
             continue
         # colkey is the 8th positional arg or a keyword arg
         if (
@@ -349,8 +428,9 @@ def _detect_btn_one_shot(tree: ast.AST) -> list[dict[str, Any]]:
         test = node.test
         if _pyxel_api(test) != "btn":
             continue
-        # Check if any statement in the body calls pyxel.play(...)
-        for stmt in ast.walk(ast.Module(body=node.body, type_ignores=[])):
+        # A play() behind its own condition is usually edge-triggered already,
+        # for example once per newly locked target, so only unguarded calls count.
+        for stmt in _walk_unguarded(node.body):
             if _pyxel_api(stmt) == "play":
                 issues.append(
                     _make_issue(
@@ -363,6 +443,21 @@ def _detect_btn_one_shot(tree: ast.AST) -> list[dict[str, Any]]:
                 )
                 break  # one issue per if-block
     return issues
+
+
+def _walk_unguarded(body: list[ast.stmt]):
+    """Yield nodes in `body` outside nested if/match statements and scopes."""
+    for stmt in body:
+        if isinstance(stmt, (ast.If, ast.Match)):
+            continue
+        yield stmt
+        if isinstance(stmt, _SCOPES):
+            continue
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                yield from _walk_unguarded([child])
+            else:
+                yield from _walk_or_single(child)
 
 
 def _detect_palette_assignment(tree: ast.AST) -> list[dict[str, Any]]:
@@ -450,14 +545,15 @@ def _detect_cls_missing(tree: ast.AST) -> list[dict[str, Any]]:
         if isinstance(node, ast.FunctionDef) and node.name == "draw"
     ]
     callbacks = _draw_callbacks(tree) or draws
+    screen = _screen_size(tree)
     issues: list[dict[str, Any]] = []
     delegated = False
     for func in callbacks:
-        delegated |= _check_draw_body(func, issues)
+        delegated |= _check_draw_body(func, issues, screen)
     if delegated:
         for func in draws:
             if func not in callbacks:
-                _check_draw_body(func, issues)
+                _check_draw_body(func, issues, screen)
     return issues
 
 
@@ -512,17 +608,22 @@ def _calls_within_class(cls: ast.ClassDef):
         pending.extend(ast.iter_child_nodes(node))
 
 
-def _check_draw_body(func_node: ast.FunctionDef, issues: list[dict[str, Any]]) -> bool:
+def _check_draw_body(
+    func_node: ast.FunctionDef,
+    issues: list[dict[str, Any]],
+    screen: tuple[int, int] | None,
+) -> bool:
     """Scan a draw body in order and flag pixels emitted before the clear.
 
-    Returns True when the body delegates to another `draw` before clearing.
+    A full-screen opaque blit counts as the clear. Returns True when the body
+    delegates to another `draw` before clearing.
     """
     for stmt in func_node.body:
         for child in _walk_or_single(stmt):
             if not isinstance(child, ast.Call):
                 continue
             api = _pyxel_api(child)
-            if api == "cls":
+            if api == "cls" or _is_backdrop_blit(child, screen):
                 return False
             if api in _PIXEL_EMIT_APIS:
                 issues.append(
@@ -547,9 +648,7 @@ def _check_draw_body(func_node: ast.FunctionDef, issues: list[dict[str, Any]]) -
 def _walk_or_single(node: ast.AST):
     """Yield node and all descendants, excluding nested scopes."""
     yield node
-    if not isinstance(
-        node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-    ):
+    if not isinstance(node, _SCOPES):
         yield from _walk_excluding_scopes(node)
 
 

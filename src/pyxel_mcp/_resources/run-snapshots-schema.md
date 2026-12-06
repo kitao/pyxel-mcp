@@ -334,15 +334,17 @@ The result list contains state@0, state@1, state@2, then screen_image@5.
 
 `state`, `screen_image`, and `screen_grid` accept `"frame": "end"`.
 The snapshot represents the last completed frame, whether the run stopped at
-the `frames` cap, an `until` match, stall detection, or `pyxel.quit()`.
+the `frames` cap, an `until` match, stall detection, the `timeout`, or
+`pyxel.quit()` / `pyxel.reset()`.
 Pixels and directly stored state values are retained after each completed
 update/draw pair, keeping only the most recent frame. This excludes changes
-from a later frame interrupted by `pyxel.quit()`.
+from a later frame interrupted by a quit, reset, or timeout.
 
-At the frame cap, an `until` match, or a detected stall, state attributes are
-evaluated once at the end, so requesting a property or `cached_property` does
-not evaluate it during earlier frames. After a quit interrupts a later frame,
-only the retained values are returned: attributes requiring a property getter,
+At the frame cap, an `until` match, or a detected stall, state attributes
+are evaluated once at the end, so requesting a
+property or `cached_property` does not evaluate it during earlier frames.
+After a quit, reset, or timeout, only the retained values are
+returned: attributes requiring a property getter,
 custom indexing, or custom representation are omitted with a warning. They
 cannot be recovered from the preceding frame without running user code early.
 If no frame completed, no `"end"` snapshot is returned. Game-loop crashes skip
@@ -369,8 +371,8 @@ The run result reports `until_met` and the reached `frame_count`:
 | `until_met` | Meaning |
 |---|---|
 | `true` | The condition held and the run stopped at that frame. |
-| `false` | The condition was evaluated at least once and never held before the run ended (cap, crash, or stall). |
-| `null` | It was never evaluated: no `until`, an invalid payload, a crash before the first frame completed, or a timeout. |
+| `false` | The condition was evaluated at least once and never held before the run ended (cap, crash, stall, or timeout). |
+| `null` | It was never evaluated: no `until`, an invalid payload, or a crash or timeout before the first frame completed. |
 
 ## Scheduled input
 
@@ -398,10 +400,23 @@ Stopping uses internal `BaseException` signals. Scripts or context-manager
 cleanup that suppress these signals are unsupported and may execute post-run code.
 
 `pyxel.quit()` is an orderly stop with `exit_status: "ok"`, `ok: true`, and a
-notice in `log`. `frame_count` counts completed update/draw pairs only. A quit
+notice in `log`. `pyxel.reset()` stops the run the same way; the restart is not
+replayed, so schedule a new `run` to observe the game from the beginning. `frame_count` counts completed update/draw pairs only. A quit
 before the first completed frame returns zero frames and no snapshots, and
 `until_met` stays `null` if the condition was never evaluated. Snapshots and
 video from completed frames are retained.
+
+`timeout` limits script execution. If it expires between frames, or while
+`update`, `draw`, import-time code, or a manual loop is still running, the run
+stops with `exit_status: "timeout"` and `ok: false`. Completed frames, their
+snapshots, `"end"` snapshots, and partial videos are kept. The error's
+`traceback` shows where script code was interrupted, which locates an infinite
+loop. On platforms without `SIGALRM` (Windows), only frame boundaries are
+checked. If the parent must terminate an unresponsive subprocess, the timeout
+result has no observations or script traceback.
+
+Pyxel's own screen recording buffer is disabled during observation, so a
+script's `pyxel.screencast()` writes nothing; use a `video` snapshot instead.
 
 An exception during enclosing cleanup changes the result to `ok: false`,
 `exit_status: "crashed"`, and an error with `phase: "script_exit"`. Observations

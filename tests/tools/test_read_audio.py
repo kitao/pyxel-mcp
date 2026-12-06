@@ -128,18 +128,45 @@ def test_render_music_out_of_range():
     assert "out of range" in result["errors"][0]["message"]
 
 
-def test_music_target_warns_about_fixed_window(tmp_path):
-    """Music renders always use a fixed 10-second window; a populated slot
-    must warn so agents know audio beyond 10 seconds is truncated.
-    """
+def test_music_renders_its_full_length(tmp_path):
+    """Finite music lasts as long as its longest channel, beyond 10 seconds."""
+    script = tmp_path / "long_music.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\n"
+        "pyxel.sounds[0].set('c3e3g3c4', 'p', '5', 'n', 120)\n"
+        "pyxel.sounds[1].set('c2', 't', '5', 'n', 30)\n"
+        "pyxel.musics[0].set([0, 0, 0], [1])\n"
+        "pyxel.run(lambda: None, lambda: None)\n"
+    )
     result = read_audio_run(
         {
-            "script": str(SCRIPTS / "music_demo.py"),
+            "script": str(script),
             "target": {"music": 0},
             "output_path": str(tmp_path / "music.wav"),
         }
     )
     assert result["ok"] is True
+    assert result["warnings"] == []
+    expected = 3 * 4 * 120 / 120
+    assert result["duration_seconds"] == pytest.approx(expected, abs=0.01)
+
+
+def test_looping_music_renders_a_bounded_window(tmp_path):
+    script = tmp_path / "loop_music.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\n"
+        "pyxel.sounds[0].mml('L8 [CDEF]')\n"
+        "pyxel.musics[0].set([0])\n"
+        "pyxel.run(lambda: None, lambda: None)\n"
+    )
+    result = read_audio_run(
+        {
+            "script": str(script),
+            "target": {"music": 0},
+            "output_path": str(tmp_path / "music.wav"),
+        }
+    )
+    assert result["duration_seconds"] == pytest.approx(10.0)
     assert any("10-second window" in w for w in result["warnings"])
 
 

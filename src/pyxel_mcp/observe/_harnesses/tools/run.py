@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import re
+import signal
 import sys
+import threading
 import time
 import traceback as _tb
 from collections import defaultdict
@@ -67,6 +69,65 @@ class _ValidationFailed(Exception):
 
     def __init__(self, err: dict):
         self.err = err
+
+
+class _DeadlineExceeded(BaseException):
+    """The run reached its timeout while script code was executing."""
+
+
+def _deadline_traceback() -> str | None:
+    """Format where script code was interrupted, without the alarm handler."""
+    exc = sys.exception()
+    if not isinstance(exc, _DeadlineExceeded):
+        return None
+    frames = [
+        frame
+        for frame in _tb.extract_tb(exc.__traceback__)
+        if not (frame.filename == __file__ and frame.name == "_expire")
+    ]
+    return (
+        "Traceback (most recent call last):\n"
+        + "".join(_tb.format_list(frames))
+        + "Interrupted here when the timeout expired.\n"
+    )
+
+
+class _DeadlineAlarm:
+    """Interrupt script code that is still running when the timeout expires.
+
+    A hung update, draw, or import would otherwise only end when the server
+    kills the process, losing every observation taken so far. SIGALRM is
+    unavailable on Windows and outside the main thread; frame boundaries are
+    still checked there.
+    """
+
+    def __init__(self, deadline: float):
+        self._armed = False
+        self._previous = None
+        self._deadline = deadline
+
+    def _expire(self, signum, frame):
+        if self._armed:
+            raise _DeadlineExceeded
+
+    def arm(self) -> None:
+        if not hasattr(signal, "setitimer"):
+            return
+        if threading.current_thread() is not threading.main_thread():
+            return
+        self._previous = signal.signal(signal.SIGALRM, self._expire)
+        self._armed = True
+        signal.setitimer(
+            signal.ITIMER_REAL, max(self._deadline - time.monotonic(), 0.001)
+        )
+
+    def disarm(self) -> None:
+        # Clear the flag first so a signal already pending cannot raise.
+        if not self._armed:
+            return
+        self._armed = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, self._previous)
 
 
 def _empty_result(*, exit_status: str = "ok", errors: list | None = None) -> dict:
@@ -224,6 +285,7 @@ def _validate(payload: dict[str, Any]) -> tuple[Any, ...]:
         warnings,
         request.stall_window_frames,
         until_condition,
+        request.timeout,
     )
 
 
@@ -272,8 +334,8 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
     raised, so callers always receive a well-formed result dict.
 
     The result includes `ok: bool` — True iff `len(errors) == 0` AND
-    `exit_status == "ok"`. A stalled run still returns diagnostic data, but
-    `ok` is false because the requested frame budget was not reached.
+    `exit_status == "ok"`. A stalled or timed-out run still returns diagnostic
+    data, but `ok` is false because the requested frame budget was not reached.
     """
     try:
         (
@@ -285,11 +347,14 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             pending_warnings,
             stall_window,
             until_condition,
+            timeout,
         ) = _validate(payload)
     except _ValidationFailed as vf:
         return _empty_result(exit_status="invalid", errors=[vf.err])
 
     started = time.monotonic()
+    deadline = started + timeout
+    alarm = _DeadlineAlarm(deadline)
     errors: list[dict] = []
     seeded = False
     frame_count = 0
@@ -399,50 +464,10 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         nonlocal frame_count, exit_status, until_met, end_candidates
         nonlocal previous_signal, unchanged_frames
         f = frame_count
-        frame_count += 1
         imported_module = sys.modules["__main__"]
         until_target = (
             state.app_instance if state.app_instance is not None else imported_module
         )
-        # Single-frame snapshot dispatch
-        signal = []
-        for snap in by_frame.get(f, ()):
-            kind = snap["kind"]
-            try:
-                if kind == "screen_image":
-                    snapshot_results.append(_si_kind.capture(snap))
-                elif kind == "screen_grid":
-                    res = _sg_kind.capture(snap)
-                    snapshot_results.append(res)
-                    if stall_active:
-                        signal.append((kind, snap.get("bbox"), res["grid"]))
-                elif kind == "state":
-                    res = _state_kind.capture(
-                        snap,
-                        app_instance=state.app_instance,
-                        module=imported_module,
-                    )
-                    snapshot_results.append(res)
-                    if stall_active:
-                        signal.append((kind, snap.get("attrs"), res["values"]))
-            except (Exception, QuitRequested) as e:
-                message = (
-                    "pyxel.quit() interrupted the observation"
-                    if isinstance(e, QuitRequested)
-                    else str(e)
-                )
-                errors.append(
-                    make_error(
-                        ErrorPhase.ARTIFACT,
-                        f"{kind} snapshot failed: {message}",
-                        path=snap.get("output"),
-                        frame=f,
-                        capture_traceback=True,
-                    )
-                )
-                exit_status = "crashed"
-                return False
-
         # Video frame accumulation
         img = None
         active_videos = [
@@ -454,6 +479,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 for accum in active_videos:
                     accum.add_frame(f, img)
             except Exception as e:
+                frame_count += 1
                 errors.append(
                     make_error(
                         ErrorPhase.ARTIFACT,
@@ -469,6 +495,47 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         # A later update/draw may change state or pixels and then quit.
         end_candidates = remember_end_frame(f, state, imported_module, img)
 
+        frame_count += 1
+
+        # Single-frame snapshot dispatch
+        stall_signal = []
+        for snap in by_frame.get(f, ()):
+            kind = snap["kind"]
+            try:
+                if kind == "screen_image":
+                    snapshot_results.append(_si_kind.capture(snap))
+                elif kind == "screen_grid":
+                    res = _sg_kind.capture(snap)
+                    snapshot_results.append(res)
+                    if stall_active:
+                        stall_signal.append((kind, snap.get("bbox"), res["grid"]))
+                elif kind == "state":
+                    res = _state_kind.capture(
+                        snap,
+                        app_instance=state.app_instance,
+                        module=imported_module,
+                    )
+                    snapshot_results.append(res)
+                    if stall_active:
+                        stall_signal.append((kind, snap.get("attrs"), res["values"]))
+            except (Exception, QuitRequested) as e:
+                message = (
+                    f"{state.stop_call} interrupted the observation"
+                    if isinstance(e, QuitRequested)
+                    else str(e)
+                )
+                errors.append(
+                    make_error(
+                        ErrorPhase.ARTIFACT,
+                        f"{kind} snapshot failed: {message}",
+                        path=snap.get("output"),
+                        frame=f,
+                        capture_traceback=True,
+                    )
+                )
+                exit_status = "crashed"
+                return False
+
         # Until condition: evaluated after the frame completes, so
         # the stop frame's draw and snapshots are already done.
         if until_condition is not None:
@@ -476,7 +543,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 met = until_condition.evaluate(until_target, module=imported_module)
             except (UntilError, QuitRequested) as e:
                 message = (
-                    "pyxel.quit() interrupted until evaluation"
+                    f"{state.stop_call} interrupted until evaluation"
                     if isinstance(e, QuitRequested)
                     else str(e)
                 )
@@ -502,14 +569,20 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             # All observations must match on consecutive frames. A static HUD
             # alone cannot establish a stall while the game state advances.
             unchanged_frames = (
-                unchanged_frames + 1 if signal and signal == previous_signal else 1
+                unchanged_frames + 1
+                if stall_signal and stall_signal == previous_signal
+                else 1
             )
-            previous_signal = signal
-            if signal and unchanged_frames >= stall_window:
+            previous_signal = stall_signal
+            if stall_signal and unchanged_frames >= stall_window:
                 exit_status = "stalled"
                 return False
 
         if frame_count >= frames:
+            return False
+        if time.monotonic() >= deadline:
+            exit_status = "timeout"
+            errors.append(timeout_error(ErrorPhase.GAME_LOOP, frame=frame_count))
             return False
         try:
             present()
@@ -524,11 +597,24 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             return False
         return True
 
+    def timeout_error(phase: ErrorPhase, *, frame: int | None) -> dict:
+        error = make_error(
+            phase,
+            f"run reached its {timeout}s timeout; returning observations from "
+            f"{frame_count} completed frame(s)",
+            path=str(path) if phase == ErrorPhase.SCRIPT_IMPORT else None,
+            frame=frame,
+        )
+        error["traceback"] = _deadline_traceback()
+        return error
+
     def finish_observation(state: PreLoopState, *, stored_only: bool = False) -> None:
         nonlocal exit_status
+        # Allow cached artifacts to finish writing after the game stops.
+        alarm.disarm()
         # Save end snapshots before the script's enclosing finally/with blocks
         # unwind. Cached data excludes any partially executed quit frame.
-        if exit_status in ("ok", "stalled"):
+        if exit_status in ("ok", "stalled", "timeout"):
             for resolved, captured, error in end_candidates:
                 ordinary_state = resolved["kind"] == "state" and not stored_only
                 if error is not None and not ordinary_state:
@@ -537,13 +623,26 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                     break
                 try:
                     if ordinary_state:
-                        snapshot_results.append(
-                            _state_kind.capture(
+                        try:
+                            alarm.arm()
+                            captured = _state_kind.capture(
                                 resolved,
                                 app_instance=state.app_instance,
                                 module=sys.modules["__main__"],
                             )
-                        )
+                        except _DeadlineExceeded:
+                            # A property getter can itself exhaust the budget.
+                            exit_status = "timeout"
+                            errors.append(
+                                timeout_error(ErrorPhase.GAME_LOOP, frame=frame_count)
+                            )
+                            stored_only = True
+                            if error is not None:
+                                errors.append(error)
+                                break
+                        finally:
+                            alarm.disarm()
+                        snapshot_results.append(captured)
                     elif resolved["kind"] == "screen_image":
                         snapshot_results.append(
                             _si_kind.capture(resolved, image=captured)
@@ -552,7 +651,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                         snapshot_results.append(captured)
                 except (Exception, QuitRequested) as exc:
                     message = (
-                        "pyxel.quit() interrupted the observation"
+                        f"{state.stop_call} interrupted the observation"
                         if isinstance(exc, QuitRequested)
                         else str(exc)
                     )
@@ -567,6 +666,10 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                     )
                     exit_status = "crashed"
                     break
+
+        if exit_status != "timeout" and (state.run_called or manual_finished):
+            # Script-owned finally/with blocks may still run during unwinding.
+            alarm.arm()
 
     def observe_run(state: PreLoopState) -> None:
         nonlocal exit_status
@@ -584,9 +687,14 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 if not finish_frame(state):
                     break
         except QuitRequested:
-            log_buf.write(
-                f"[pyxel-mcp] script called pyxel.quit(); stopped after {frame_count} completed frame(s).\n"
-            )
+            log_buf.write(f"[pyxel-mcp] {state.stop_notice(frame_count)}\n")
+            finish_observation(state, stored_only=True)
+            return
+        except _DeadlineExceeded:
+            # Interrupted mid-frame: only the last completed frame is reliable.
+            alarm.disarm()
+            exit_status = "timeout"
+            errors.append(timeout_error(ErrorPhase.GAME_LOOP, frame=frame_count))
             finish_observation(state, stored_only=True)
             return
         except Exception as exc:
@@ -599,7 +707,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             exit_status = "crashed"
-        finish_observation(state)
+        finish_observation(state, stored_only=exit_status == "timeout")
 
     def observe_flip(state: PreLoopState) -> None:
         nonlocal manual_finished
@@ -607,7 +715,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             raise ObservationFinished
         if not finish_frame(state):
             manual_finished = True
-            finish_observation(state)
+            finish_observation(state, stored_only=exit_status == "timeout")
             raise ObservationFinished
 
     # Run the driver on the script's pyxel.run() stack. The patcher stops script
@@ -637,14 +745,25 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             seeded = True
 
         try:
+            alarm.arm()
             load_script_module(path)
         except ObservationFinished:
             pass
         except QuitRequested:
             # Explicit quit before pyxel.run(), or during enclosing cleanup.
-            log_buf.write(
-                "[pyxel-mcp] script called pyxel.quit(); stopped after "
-                f"{frame_count} completed frame(s).\n"
+            log_buf.write(f"[pyxel-mcp] {state.stop_notice(frame_count)}\n")
+        except _DeadlineExceeded:
+            # Import-time code or a manual flip loop was still running.
+            alarm.disarm()
+            exit_status = "timeout"
+            started_frames = frame_count or state.run_called
+            errors.append(
+                timeout_error(
+                    ErrorPhase.GAME_LOOP
+                    if started_frames
+                    else ErrorPhase.SCRIPT_IMPORT,
+                    frame=frame_count if started_frames else None,
+                )
             )
         except Exception as exc:
             if state.run_called or manual_finished:
@@ -672,8 +791,11 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             )
             exit_status = "crashed"
 
+        finally:
+            alarm.disarm()
+
         if frame_count and not state.run_called and not manual_finished:
-            # A finite flip loop returned or quit between presentations.
+            # A finite flip loop returned, quit, or timed out between presentations.
             finish_observation(state, stored_only=True)
         if not frame_count and not errors and not state.quit_requested:
             try:

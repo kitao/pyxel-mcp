@@ -12,6 +12,22 @@ from pyxel_mcp.api import stub_path
 from pyxel_mcp.observe._harnesses._common.error_capture import make_validation_error
 
 
+def _description(path: Path) -> str | None:
+    """Read the `# desc:` or `# title:` header that Pyxel apps use."""
+    fields: dict[str, str] = {}
+    try:
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                if not line.startswith("#"):
+                    break
+                key, sep, value = line[1:].partition(":")
+                if sep:
+                    fields.setdefault(key.strip().lower(), value.strip())
+    except (OSError, UnicodeDecodeError):
+        return None
+    return fields.get("desc") or fields.get("title") or None
+
+
 def _examples() -> list[dict[str, Any]]:
     """Locate Pyxel example scripts shipped with the package."""
     import pyxel
@@ -23,7 +39,9 @@ def _examples() -> list[dict[str, Any]]:
     for pattern in ("*.py", "cube/*.py"):
         for path in sorted(examples_dir.glob(pattern)):
             name = path.relative_to(examples_dir).with_suffix("").as_posix()
-            out.append({"name": name, "path": str(path), "description": None})
+            out.append(
+                {"name": name, "path": str(path), "description": _description(path)}
+            )
     return out
 
 

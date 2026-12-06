@@ -19,3 +19,23 @@ def test_cube_class_members_and_partial_discovery():
     assert partial["match_count"] > len(partial["matches"]) == 30
     assert lookup("no_such_symbol")["match_count"] == 0
     assert not lookup("Node()")["ok"]
+
+
+def test_exact_names_list_same_named_apis_and_direct_members():
+    blt = lookup("blt")
+    assert blt["name"] == "pyxel.blt"
+    assert blt["matches"] == ["pyxel.blt", "pyxel.Image.blt", "pyxel.Tilemap.blt"]
+    assert blt["match_count"] == 3
+    cube = lookup("cube")
+    assert cube["name"] == "pyxel.cube"
+    assert {"Node", "Vec3", "Camera"} <= set(cube["members"])
+    assert all("." not in member for member in cube["members"])
+    assert "cube" in lookup("pyxel")["members"]
+
+
+def test_partial_matches_rank_exact_and_prefix_leaves_first():
+    assert lookup("ell")["matches"][:2] == ["pyxel.elli", "pyxel.ellib"]
+    assert lookup("cube.Node.ell")["matches"][:2] == [
+        "pyxel.cube.Node.elli",
+        "pyxel.cube.Node.ellib",
+    ]

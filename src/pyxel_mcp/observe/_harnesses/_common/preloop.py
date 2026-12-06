@@ -103,7 +103,8 @@ def run_to_preloop(
                     empty_factory(
                         make_error(
                             ErrorPhase.SCRIPT_IMPORT,
-                            "script quit before the pyxel.run checkpoint",
+                            f"script called {state.stop_call} before the "
+                            "pyxel.run checkpoint",
                             path=str(path),
                         )
                     )
