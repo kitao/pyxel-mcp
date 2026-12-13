@@ -8,7 +8,7 @@ import re
 import types
 from typing import Any
 
-_INDEX_RE = re.compile(r"^([A-Za-z_][\w]*)\[(\d+)\](.*)$")
+_INDEX_RE = re.compile(r"^([^\[]+)\[(\d+)\](.*)$")
 _REPR_LIMIT = 200
 _PLAIN_SCALARS = (int, float, str, bool, type(None))
 
@@ -149,6 +149,16 @@ def _truncate_repr(v: object) -> str:
     return s if len(s) <= _REPR_LIMIT else s[:_REPR_LIMIT] + "<truncated>"
 
 
+def _stored_index(value: object, index: int) -> object:
+    if not _has_plain_type(value, (list, tuple, dict)):
+        raise _DeferredRead
+    if type(value) is dict and not all(
+        _has_plain_type(key, _PLAIN_SCALARS) for key in value
+    ):
+        raise _DeferredRead
+    return value[index]
+
+
 def _resolve_path(
     target: object, path: str, *, stored_only: bool = False
 ) -> tuple[object, bool]:
@@ -162,14 +172,8 @@ def _resolve_path(
             name, idx_str, rest = m.group(1), m.group(2), m.group(3)
             try:
                 cur = read(cur, name)
-                if stored_only:
-                    if not _has_plain_type(cur, (list, tuple, dict)):
-                        raise _DeferredRead
-                    if type(cur) is dict and not all(
-                        _has_plain_type(key, _PLAIN_SCALARS) for key in cur
-                    ):
-                        raise _DeferredRead
-                cur = cur[int(idx_str)]
+                idx = int(idx_str)
+                cur = _stored_index(cur, idx) if stored_only else cur[idx]
             except (AttributeError, IndexError, KeyError, TypeError):
                 return None, False
             if rest:
@@ -183,6 +187,33 @@ def _resolve_path(
             except AttributeError:
                 return None, False
     return cur, True
+
+
+def trace_scalar(value: object, root: str, path: str) -> tuple[Any, str | None]:
+    """Read a selected scalar without retaining a game object or calling repr."""
+    try:
+        if "[" in root:
+            value = _stored_index(value, int(root.partition("[")[2][:-1]))
+        if path:
+            value, found = _resolve_path(value, path, stored_only=True)
+            if not found:
+                return None, "not found"
+    except (KeyError, IndexError, AttributeError):
+        return None, "not found"
+    except (_DeferredRead, TypeError):
+        return None, "requires dynamic access"
+    if not _has_plain_type(value, _PLAIN_SCALARS):
+        return None, "not a plain scalar"
+    if type(value) is int and value.bit_length() > 512:
+        return None, "integer exceeds 512 bits"
+    if type(value) is str:
+        if len(value) > _REPR_LIMIT:
+            return None, f"string exceeds {_REPR_LIMIT} characters"
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return None, "invalid Unicode"
+    return _serialize_value(value), None
 
 
 def _top_level_scalars(target: object) -> dict[str, Any]:
@@ -217,6 +248,7 @@ def capture(
         warnings.append("no App class detected; reading module globals")
 
     attrs = snapshot.get("attrs")
+    context = "in frame history" if "last" in snapshot else "after quit"
     auto = attrs is None
     values = {}
     if auto and not stored_only:
@@ -233,7 +265,7 @@ def capture(
             except _DeferredRead:
                 attrs = []
                 warnings.append(
-                    "top-level attrs omitted after quit: reading them requires dynamic attribute access"
+                    f"top-level attrs omitted {context}: reading them requires dynamic attribute access"
                 )
         for path in attrs:
             try:
@@ -255,7 +287,7 @@ def capture(
                     )
             except _DeferredRead:
                 warnings.append(
-                    f"attr '{path}' omitted after quit: its completed-frame value requires dynamic evaluation"
+                    f"attr '{path}' omitted {context}: its completed-frame value requires dynamic evaluation"
                 )
                 continue
             if not found:
@@ -277,8 +309,19 @@ def capture(
                         "len(self.hazards) in update, then read "
                         "'n_hazards')"
                     )
+                elif (
+                    app_instance is not None
+                    and type(module) is types.ModuleType
+                    and path.split(".", 1)[0].split("[", 1)[0] in vars(module)
+                ):
+                    msg += f" — for the script global, try '__main__.{path}'"
                 warnings.append(msg)
-                continue
+
+    if auto and not values and app_instance is not None:
+        warnings.append(
+            "No top-level scalar values on the update object. Request explicit "
+            "attrs for nested values or use __main__.name for script globals."
+        )
 
     return {
         "frame": snapshot["frame"],

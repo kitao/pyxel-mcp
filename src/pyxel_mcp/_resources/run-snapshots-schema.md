@@ -1,7 +1,6 @@
 # Run Snapshot Schema
 
-Reference for the `run` tool's `snapshots` parameter. Use this to construct
-snapshot entries when calling `run`.
+Use `run.snapshots` for completed frames and `run.trace` for values that may change before drawing. A single call can include both.
 
 `snapshots` is a `list[dict]` — each dict is one snapshot entry. The entry
 must include `"kind"` plus kind-specific fields described below.
@@ -11,10 +10,57 @@ must include `"kind"` plus kind-specific fields described below.
 Snapshot fields that name output files (`output` for `screen_image` /
 `video`, `output_pattern` for multi-frame `screen_image`) **must be
 absolute paths**. Relative paths and unexpanded `~` paths are validation
-errors. Construct paths with `os.path.abspath(...)`,
+errors. Use distinct destinations for each artifact, including expanded patterns and GIF fallbacks. Construct paths with `os.path.abspath(...)`,
 `pathlib.Path(...).resolve()`, or an already-expanded absolute temp path.
 
 ---
+
+## Choosing frames
+
+For `screen_image`, `screen_grid` and `state`, choose exactly one selector.
+
+| Selector | Captures |
+|---|---|
+| `"frame": 0` | The first completed frame |
+| `"frame": "end"` | The final completed frame, with access to properties on normal completion |
+| `"frames": [0, 7, 15]` | Known frame indices |
+| `"frames": "0:60:5"` | Every fifth frame up to but excluding 60 |
+| `"last": 3` | The final three completed frames, including the one that satisfied `until` |
+
+Use `last` for events whose timing is unknown. For example, inspect the lead-up to the first point scored in a game with a `score` attribute.
+
+```json
+{
+  "until": "score >= 1",
+  "snapshots": [
+    {"kind": "state", "last": 3, "attrs": ["score"]},
+    {"kind": "screen_image", "last": 3, "inline": true}
+  ]
+}
+```
+
+Each `last` request retains 1–12 completed frames in memory. A short run returns only the frames that completed. A missed condition still gives the tail of the run. This also works on a handled timeout, quit, reset, stall or game-loop exception. An interrupted draw is excluded. A forced process termination loses all observations.
+
+History captures stored values on every frame. Properties, custom indexing and other dynamic values are omitted with warnings. Request individual frames to evaluate them. Keep grid regions and state selections small. Only selected PNGs are written. You can use `output_pattern` to name them.
+
+## Observing a line during play
+
+Find an executable line in the main script, counting from 1. Pick a statement inside the branch of interest. For example, if line 93 adds points, this captures the score before and after the award.
+
+```json
+{
+  "trace": [{"line": 93, "attrs": ["self.score", "kind"], "stop": true}],
+  "snapshots": [{"kind": "state", "last": 2, "attrs": ["score"]}]
+}
+```
+
+- Supply up to 8 distinct lines. Each records Python line events on the game thread after `pyxel.init()`. The script is compiled once. A line missing from the compiled script's line table produces a validation error before execution. A valid line may receive zero hits. Loops and multiline expressions can produce multiple events within one frame.
+- `attrs` selects up to 12 paths of up to 160 characters each. Use names from the current function, including `self`, or script globals. Prefix a global with `__main__.` to bypass a local of the same name. A path may include stored fields and a non-negative index per name, as in `self.enemies[0].x`. Omit `attrs` to collect locations only.
+- Values are plain Python numbers, booleans, strings or `None`. Strings are limited to 200 characters and integers to 512 bits. Non-finite floats become strings. Missing values, properties, custom indexing and unsupported types are listed in `unavailable`. Request only the fields needed for the observation.
+- Each line has its own `last` limit of 1–12 events (default 12). Results in `trace` follow request order. Each entry contains `line`, total `hits` and retained `events`. Use the zero-based `order` to compare events across lines. An event includes the zero-based `frame`, function name, `values` before the line executes, and `completed`. A hit followed by a quit, timeout or exception before presentation has `completed: false` and no corresponding completed snapshot.
+- `stop: true` stops after the frame containing the first hit. Later events on that frame are still observed. The optional `until` expression is evaluated on each completed frame and can independently end the run. Only that expression affects `until_met`.
+
+Tracing is optional and can add overhead, especially on Python 3.11 and in tight loops. It observes the main script only. Imported files, background threads and property calls made to evaluate snapshots or conditions are outside its scope.
 
 ## Snapshot Kinds (4)
 
@@ -47,18 +93,17 @@ Saves a PNG screenshot of the Pyxel screen at a given frame.
 - `scale`: integer zoom factor; nearest-neighbor only (no smoothing). Default `1`.
 - `inline`: when `true`, the captured PNG is also returned as image content in
   the `run` result, so the model sees the frame without a separate file read.
-  A single-frame inline snapshot may omit `output`: the PNG is written to a
-  fresh `pyxel-mcp-inline-*` directory under the system temp directory and the
-  result still reports its `path`, so `diff_frames` keeps working. Multi-frame
-  snapshots always need `output_pattern`. At most 12 inline images are embedded
-  per call; extra frames stay on disk and the reply says so in a text note.
+  With `frame`, `last`, or a list of up to 12 indices, you may omit the path.
+  The server saves these PNGs under a fresh `pyxel-mcp-inline-*` temporary
+  directory. Returned paths work with `diff_frames`. Range strings, including
+  `"all"`, always require an explicit `output_pattern`. At most 12 PNGs are
+  embedded per call. Extra images stay on disk with a text notice.
   Pair `inline` with `scale` 2 to 4 for legibility.
 - `output` and `output_pattern` are mutually exclusive (validation error if both present).
-- One of them is required, except that a single inline frame may omit `output`.
 - Both output forms must end with `.png`.
 - `output_pattern` must contain `{frame}` — substituted as a 5-digit zero-padded integer
   (e.g. frame 3 → `00003`).
-- Single-frame uses `frame` + `output`; multi-frame uses `frames` + `output_pattern`.
+- When specifying a path, use `output` with `frame` and `output_pattern` with `frames` or `last`.
 
 **Output per frame:**
 ```json
@@ -71,8 +116,7 @@ Saves a PNG screenshot of the Pyxel screen at a given frame.
 }
 ```
 
-- `inline` echoes the request flag so the result lists which frames were also
-  returned as image content.
+- `inline` echoes the request flag, including for images above the embedding limit.
 
 ---
 
@@ -185,7 +229,7 @@ game logic (scores, positions, flags) without image comparison.
 ### 4. video
 
 Encodes a frame range to GIF or MP4. Unlike other kinds, `video` does not
-accept `frames` (range-string or list). Use `start_frame`/`end_frame` instead.
+accept `frames` or `last`. Use `start_frame`/`end_frame` instead.
 
 **Input:**
 ```json
@@ -276,25 +320,6 @@ num    := non-negative integer (no sign, no whitespace)
 List normalization: the harness sorts ascending and deduplicates. A warning is
 appended if either operation changed the list.
 
-### Field consistency rules
-
-Single-frame mode:
-- Use `frame: int`
-- For `screen_image`: use `output: str`
-
-Multi-frame mode:
-- Use `frames: list[int] | range-string`
-- For `screen_image`: use `output_pattern: str` (must contain `{frame}`)
-
-Mismatches are validation errors:
-- `frame` + `output_pattern` → error
-- `frames` + `output` → error
-- `frame` and `frames` both present → error
-- `output` and `output_pattern` both present → error
-- neither `output` nor `output_pattern`, unless a single frame with `inline: true` → error
-
----
-
 ## Frame-Bounds Validation
 
 Every resolved frame index must satisfy:
@@ -318,8 +343,9 @@ aborts before executing.
 ## Result Ordering
 
 Per-frame snapshot results appear in chronological frame order. Requests for the
-same frame retain their input order. Deferred `"end"` snapshots follow per-frame
-results, and video results are appended last; each group retains input order.
+same frame retain their input order. Deferred `last` and `"end"` snapshots follow per-frame results, sorted by
+frame and then request order. Video results come last in request order.
+Overlapping requests return separate entries.
 
 **Example:** if `snapshots` is:
 ```json
@@ -334,13 +360,13 @@ The result list contains state@0, state@1, state@2, then screen_image@5.
 
 `state`, `screen_image`, and `screen_grid` accept `"frame": "end"`.
 The snapshot represents the last completed frame, whether the run stopped at
-the `frames` cap, an `until` match, stall detection, the `timeout`, or
+the `frames` cap, an `until` match, a trace stop, stall detection, the `timeout`, or
 `pyxel.quit()` / `pyxel.reset()`.
 Pixels and directly stored state values are retained after each completed
 update/draw pair, keeping only the most recent frame. This excludes changes
 from a later frame interrupted by a quit, reset, or timeout.
 
-At the frame cap, an `until` match, or a detected stall, state attributes
+At the frame cap, an `until` match, a trace stop, or a detected stall, state attributes
 are evaluated once at the end, so requesting a
 property or `cached_property` does not evaluate it during earlier frames.
 After a quit, reset, or timeout, only the retained values are
@@ -365,7 +391,7 @@ Combine with `run(until=...)` to capture the moment a condition first holds:
 }
 ```
 
-State paths and `until` expressions use the bound update object, or the script module for a free function. Use `__main__.player.x` to access script globals explicitly in either form. The `until` expression runs after each completed frame. Undefined names count as "not yet satisfied" (warned once in `log`).
+State paths and `until` expressions use the bound update object, or the script module for a free function. Use `__main__.player.x` to access script globals explicitly in either form. The `until` expression runs after each completed frame. Undefined names count as "not yet satisfied" (warned once in `log`). `until_unresolved_frames` counts how many evaluations encountered a missing name or attribute, even if the value became available later.
 The run result reports `until_met` and the reached `frame_count`:
 
 | `until_met` | Meaning |
@@ -376,18 +402,21 @@ The run result reports `until_met` and the reached `frame_count`:
 
 ## Scheduled input
 
-Each entry in `inputs` has a zero-based `frame`. A supplied `buttons` list or `axes` map replaces the previous set. An empty list or map releases it. Mouse positions persist. The following event delivers text, scroll deltas (horizontal, vertical), and a file list for frame 2 only.
+Each entry in `inputs` has a zero-based `frame`. Events beyond the budget produce a warning in `log`. Use key, mouse button or gamepad button constants for `buttons` and gamepad axis constants for `axes`. A supplied `buttons` list or `axes` map replaces the previous set. An empty list or map releases it. Mouse positions persist. The following event delivers text, scroll deltas (horizontal, vertical), and a file list for frame 2 only.
 
 ```json
 {"frame": 2, "input_text": "こんにちは", "mouse_wheel": [0, -1], "dropped_files": ["level.tmx"]}
 ```
 
-`stall_window_frames` counts consecutive frames with identical selected state and grid observations. Schedule those snapshots on each frame of interest. A frame without a signal breaks the sequence.
+`stall_window_frames` counts consecutive frames with identical selected state and grid observations. Schedule those snapshots on each frame of interest, or use `last` to compare every frame while returning just the last few. An `"end"` snapshot supplies no stall signal. A gap, an empty state or grid, or a missing selected attribute breaks the sequence.
 
 ## Script lifecycle
 
 Static screens shown with `pyxel.show()` use the same frame budget. In a manual loop, each `pyxel.flip()` completes a frame, including the first drawing before the first flip. Inputs are available before drawing. A finite loop can end before the budget. If it quits or returns between flips, end snapshots use the last presented frame.
 
+Engines with headless frame stepping count a `pyxel.flip()` inside an update or draw callback as a separate presentation. Before the call returns, the next frame's input is available. On older engines this combination returns `exit_status: "invalid"` with the previously completed frames.
+
+Read `pyxel_info.headless_frame_stepping` for engine support and `pyxel_info.default_clock` for the server default. A run reports the actual `clock` (`step` or `realtime`), or `null` if unavailable. The default on supporting engines advances audio with frames. Set `realtime: true` if the script relies on wall-clock timers or waits for a sound to finish before presenting another frame. Older engines always use real time. A video snapshot's `fps` controls playback of the encoded file.
 
 `run` drives callbacks synchronously inside the script's first `pyxel.run()`
 call. Enclosing `with` blocks and function-local resources stay active during
@@ -401,7 +430,7 @@ cleanup that suppress these signals are unsupported and may execute post-run cod
 
 `pyxel.quit()` is an orderly stop with `exit_status: "ok"`, `ok: true`, and a
 notice in `log`. `pyxel.reset()` stops the run the same way; the restart is not
-replayed, so schedule a new `run` to observe the game from the beginning. `frame_count` counts completed update/draw pairs only. A quit
+replayed, so schedule a new `run` to observe the game from the beginning. `frame_count` counts completed callback frames and explicit presentations. A quit
 before the first completed frame returns zero frames and no snapshots, and
 `until_met` stays `null` if the condition was never evaluated. Snapshots and
 video from completed frames are retained.

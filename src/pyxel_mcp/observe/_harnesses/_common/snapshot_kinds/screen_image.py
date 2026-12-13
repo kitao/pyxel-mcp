@@ -7,6 +7,27 @@ from typing import Any
 
 from PIL import Image
 
+from ..pixels import rgb_image
+
+
+def current_screen() -> Image.Image:
+    """Return the current pyxel.screen as an RGB PIL image.
+
+    Reads the palette indices straight from `pyxel.screen.data_ptr()` and maps
+    them through `pyxel.colors`, so video capture never touches the disk.
+    """
+    import numpy as np
+    import pyxel
+
+    w, h = pyxel.width, pyxel.height
+    arr = np.frombuffer(
+        pyxel.screen.data_ptr(),
+        dtype=np.uint8,
+        count=w * h,
+    ).reshape((h, w))
+
+    return rgb_image(arr)
+
 
 def capture(
     snapshot: dict[str, Any], *, image: Image.Image | None = None
@@ -21,6 +42,8 @@ def capture(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     scale = int(snapshot.get("scale", 1))
 
+    if image is None and snapshot.get("inline"):
+        image = current_screen()
     if image is None:
         pyxel.screen.save(str(out_path), scale)
         size = [pyxel.width * scale, pyxel.height * scale]

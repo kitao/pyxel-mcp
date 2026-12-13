@@ -185,35 +185,36 @@ def test_control_flow_signals_are_not_ordinary_script_errors():
     assert not issubclass(QuitRequested, Exception)
 
 
-def test_fps_override_makes_flip_near_instant():
-    """flip() sleeps to maintain pyxel's internal fps. The patcher must override
-    fps to a high value so harness runs are near-instant rather than real-time.
-    Without the override, a 60-flip loop would take ~2s at fps=30.
-    """
-    import time
-
+def test_flip_in_quit_cleanup_keeps_the_last_completed_frame():
     import pyxel
 
-    with headless_pyxel():
-        # User passes fps=30 explicitly — patcher must override anyway.
-        pyxel.init(32, 32, fps=30)
-        t0 = time.monotonic()
-        for _ in range(60):
+    presented = []
+    with (
+        pytest.raises(QuitRequested),
+        headless_pyxel(on_run=lambda state: None, on_flip=presented.append),
+    ):
+        try:
+            pyxel.quit()
+        finally:
             pyxel.flip()
-        elapsed = time.monotonic() - t0
-
-    # Real-time at fps=30 = 2s; with override (fps=10000) ~0.1s. Allow generous
-    # margin for slow CI machines but reject anything close to real-time.
-    assert elapsed < 0.5, (
-        f"60 flips took {elapsed:.3f}s — fps override appears not applied "
-        f"(real-time would be ~2.0s)"
-    )
+    assert presented == []
 
 
-def test_init_disables_the_native_screencast_buffer(monkeypatch):
-    """The forced fps would otherwise retain a screen copy for every frame."""
+@pytest.mark.parametrize("previous", [None, "0"])
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("realtime", [False, True])
+def test_frame_clock_opt_in_is_scoped_to_game_init(
+    monkeypatch, previous, fails, realtime
+):
+    import os
+
     import pyxel
 
+    key = "PYXEL_HEADLESS_STEP"
+    if previous is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, previous)
     received = {}
 
     def fake_init(
@@ -227,13 +228,28 @@ def test_init_disables_the_native_screencast_buffer(monkeypatch):
         capture_sec=10,
         headless=False,
     ):
-        received.update(fps=fps, capture_sec=capture_sec, headless=headless)
+        received.update(
+            fps=fps, capture_sec=capture_sec, headless=headless, clock=os.getenv(key)
+        )
+        if fails:
+            raise ValueError("init failed")
 
     monkeypatch.setattr(pyxel, "init", fake_init)
     monkeypatch.setattr(pyxel, "width", 0, raising=False)
-    with headless_pyxel():
-        pyxel.init(16, 16, "game", 30, 0, None, 2, 10)
-    assert received == {"fps": 10000, "capture_sec": 0, "headless": True}
+    with headless_pyxel(on_flip=lambda state: None, realtime=realtime):
+        if fails:
+            with pytest.raises(ValueError, match="init failed"):
+                pyxel.init(16, 16, "game", 60, 0, None, 2, 10)
+        else:
+            pyxel.init(16, 16, "game", 60, 0, None, 2, 10)
+        assert os.getenv(key) == previous
+    expected_clock = "0" if realtime or previous == "0" else "1"
+    assert received == {
+        "fps": 60,
+        "capture_sec": 0,
+        "headless": True,
+        "clock": expected_clock,
+    }
 
 
 def test_reset_is_an_orderly_stop():
@@ -243,3 +259,26 @@ def test_reset_is_an_orderly_stop():
         pyxel.reset()
     assert state.quit_requested and state.stop_call == "pyxel.reset()"
     assert "not emulated" in state.stop_notice(2)
+
+
+def test_realtime_uses_the_same_fps_conversion_as_native_init(monkeypatch):
+    import operator
+
+    import pyxel
+
+    class Fps:
+        calls = 0
+
+        def __index__(self):
+            self.calls += 1
+            return 59
+
+    def init(width, height, fps=None, capture_sec=None, headless=None):
+        assert operator.index(fps) == 59
+
+    fps = Fps()
+    monkeypatch.setattr(pyxel, "init", init)
+    monkeypatch.setattr(pyxel, "width", 0, raising=False)
+    with headless_pyxel(on_flip=lambda state: None, realtime=True) as state:
+        pyxel.init(8, 8, fps=fps)
+    assert fps.calls == 1 and state.realtime_fps == 59

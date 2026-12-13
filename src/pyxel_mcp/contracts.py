@@ -10,6 +10,8 @@ NonEmptyStr = Annotated[str, Field(min_length=1)]
 NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 AxisValue = Annotated[float, Field(ge=-1, le=1)]
+MAX_INLINE_IMAGES = 12
+FrameClock = Literal["step", "realtime"]
 
 
 class _InputModel(BaseModel):
@@ -41,19 +43,38 @@ SnapshotFrames = list[NonNegativeInt] | NonEmptyStr
 
 
 class _TimedSnapshot(_InputModel):
-    frame: SnapshotFrame | None = None
-    frames: SnapshotFrames | None = None
+    frame: SnapshotFrame | None = Field(
+        default=None,
+        description="Zero-based frame, or 'end' for the last completed frame.",
+    )
+    frames: SnapshotFrames | None = Field(
+        default=None,
+        description="Frame indices, 'all', or a half-open range such as '0:60:5'.",
+    )
+    last: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        le=MAX_INLINE_IMAGES,
+        description=(
+            "Keep the last N completed frames, including the frame matching until. "
+            "State history reads stored data only. Choose one of frame, frames, last."
+        ),
+    )
 
     @model_validator(mode="after")
     def _one_frame_selector(self):
-        if (self.frame is None) == (self.frames is None):
-            raise ValueError("set exactly one of `frame` or `frames`")
+        if sum(s is not None for s in (self.frame, self.frames, self.last)) != 1:
+            raise ValueError("set exactly one of `frame`, `frames`, or `last`")
         return self
 
 
 class StateSnapshotRequest(_TimedSnapshot):
     kind: Literal["state"]
-    attrs: list[NonEmptyStr] | None = None
+    attrs: list[NonEmptyStr] | None = Field(
+        default=None,
+        description="Paths on the update object, or __main__.player.x for a script global. Omit for top-level scalars.",
+    )
 
 
 class ScreenGridSnapshotRequest(_TimedSnapshot):
@@ -70,9 +91,8 @@ class ScreenImageSnapshotRequest(_TimedSnapshot):
         default=False,
         strict=True,
         description=(
-            "Also return the captured PNG as image content. A single inline frame "
-            "may omit `output`; the PNG then lands under the system temp directory "
-            "and its path is still reported."
+            "Return PNG content. Omit paths for a single frame, last N, or a list "
+            "of up to 12 indices. Range strings require output_pattern."
         ),
     )
 
@@ -84,15 +104,23 @@ class ScreenImageSnapshotRequest(_TimedSnapshot):
             raise ValueError(
                 "single-frame screen_image uses `output`, not `output_pattern`"
             )
-        if self.frames is not None and self.output is not None:
+        if self.frame is None and self.output is not None:
             raise ValueError(
                 "multi-frame screen_image uses `output_pattern`, not `output`"
             )
         selected = self.output or self.output_pattern
-        if selected is None and not (self.inline and self.frame is not None):
+        if selected is None and not self.inline:
             raise ValueError(
-                "screen_image requires `output`, or `output_pattern` for several "
-                "frames; only a single inline frame may omit it"
+                "screen_image requires `output`, `output_pattern` for several "
+                "frames, or inline=true"
+            )
+        if (
+            selected is None
+            and self.frames is not None
+            and (isinstance(self.frames, str) or len(self.frames) > MAX_INLINE_IMAGES)
+        ):
+            raise ValueError(
+                f"range strings and lists longer than {MAX_INLINE_IMAGES} need `output_pattern`"
             )
         if selected and not selected.endswith(".png"):
             raise ValueError("screen_image output must end with `.png`")
@@ -123,6 +151,54 @@ SnapshotRequest = Annotated[
 ]
 
 
+class TracePoint(_InputModel):
+    line: PositiveInt = Field(
+        description="One-based executable line in the main script."
+    )
+    attrs: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(
+        default_factory=list,
+        max_length=12,
+        description=(
+            "Stored scalars before the line runs. Use local names such as self.score "
+            "or enemy.x, or script globals such as player.y. Omit to count and locate hits."
+        ),
+    )
+    last: int = Field(
+        default=12,
+        strict=True,
+        ge=1,
+        le=12,
+        description="Keep the last N hits on this line, including repeats within a frame.",
+    )
+    stop: bool = Field(
+        default=False,
+        strict=True,
+        description="Stop after completing the first frame that reaches this line.",
+    )
+
+    @model_validator(mode="after")
+    def _check_paths(self):
+        for path in self.attrs:
+            for part in path.split("."):
+                name, bracket, index = part.partition("[")
+                if not name.isidentifier() or (
+                    bracket and not (index.endswith("]") and index[:-1].isdecimal())
+                ):
+                    raise ValueError(
+                        "trace attrs use names, dots and non-negative indices, e.g. self.items[0].x"
+                    )
+        return self
+
+
+TracePoints = Annotated[
+    list[TracePoint],
+    Field(
+        max_length=8,
+        description="Observe selected lines during play without editing the script.",
+    ),
+]
+
+
 class RunRequest(_InputModel):
     """Subprocess payload using the public scalar, input, and snapshot contracts."""
 
@@ -132,8 +208,16 @@ class RunRequest(_InputModel):
     snapshots: list[SnapshotRequest] = Field(default_factory=list)
     random_seed: NonNegativeInt | None = None
     timeout: PositiveInt = 10
+    realtime: bool = False
     stall_window_frames: PositiveInt | None = None
     until: NonEmptyStr | None = None
+    trace: TracePoints = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_lines(self):
+        if len({point.line for point in self.trace}) != len(self.trace):
+            raise ValueError("combine trace attrs for the same line into one entry")
+        return self
 
 
 class AudioTarget(_InputModel):
@@ -208,8 +292,24 @@ SnapshotResult = Annotated[
 ]
 
 
+class TraceEvent(_ResultModel):
+    order: int = Field(description="Zero-based hit order across all traced lines.")
+    frame: int
+    completed: bool = Field(description="Whether this frame reached presentation.")
+    function: str
+    values: dict[str, bool | int | float | str | None]
+    unavailable: dict[str, str]
+
+
+class TraceResult(_ResultModel):
+    line: int
+    hits: int = Field(description="Total hits, including any earlier events discarded.")
+    events: list[TraceEvent]
+
+
 class RunResult(ObservationResult):
     snapshots: list[SnapshotResult]
+    trace: list[TraceResult] = Field(default_factory=list)
     exit_status: Literal["ok", "crashed", "timeout", "stalled", "invalid"] = Field(
         description=(
             "ok includes reaching the frame budget, matching until, or an explicit "
@@ -218,11 +318,19 @@ class RunResult(ObservationResult):
         )
     )
     frame_count: int = Field(
-        description="Number of completed update/draw pairs; excludes a partial quit frame."
+        description="Number of completed frames, counting callback draws and explicit pyxel.flip() presentations."
     )
     elapsed_seconds: float
     log: str
     seeded: bool
+    clock: FrameClock | None = Field(
+        default=None,
+        description="Actual headless frame clock, or null before initialization.",
+    )
+    until_unresolved_frames: int = Field(
+        default=0,
+        description="Frames where until referenced a missing name or attribute.",
+    )
     until_met: bool | None = Field(
         default=None,
         description=(
@@ -254,6 +362,8 @@ class PyxelInfoResult(ObservationResult):
     pyxel_mcp_version: str | None = None
     pyxel_version: str | None = None
     python_version: str | None = None
+    headless_frame_stepping: bool | None = None
+    default_clock: FrameClock | None = None
     stubs_path: str | None = None
     cube_stubs_path: str | None = None
     examples: list[ExampleInfo] = Field(default_factory=list)

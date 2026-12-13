@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
 from mcp.types import CallToolResult, ImageContent, TextContent
 
 from pyxel_mcp import server
@@ -217,6 +218,7 @@ async def test_mcp_metadata_is_complete_and_precise():
         assert {"ok", "errors"} <= tool.output_schema["properties"].keys()
 
     assert "assertions" not in by_name["run"].output_schema["properties"]
+    assert "trace" in by_name["run"].input_schema["properties"]
     assert by_name["pyxel_info"].annotations.read_only_hint is True
     assert by_name["run"].annotations.read_only_hint is False
     assert by_name["read_audio"].annotations.read_only_hint is False
@@ -225,8 +227,11 @@ async def test_mcp_metadata_is_complete_and_precise():
     )
 
     expected_fields = {
+        "run": {"trace", "clock", "until_met", "until_unresolved_frames"},
         "validate": {"issues"},
         "pyxel_info": {
+            "default_clock",
+            "headless_frame_stepping",
             "pyxel_mcp_version",
             "pyxel_version",
             "python_version",
@@ -601,3 +606,65 @@ def test_invalid_editor_resource_and_tilemap_origin(tmp_path):
     assert structured(result)["errors"][0]["phase"] == "asset_load"
     reply = read_tilemap(str(SCRIPTS / "tilemap_demo.py"), 0, bbox=(300, 0, 1, 1))
     assert reply.is_error and structured(reply)["errors"][0]["phase"] == "validation"
+
+
+@pytest.mark.parametrize("alias", ["literal", "pattern", "link"])
+def test_duplicate_destinations_fail_before_running(tmp_path, alias):
+    original = tmp_path / "00000.png"
+    original.write_bytes(b"untouched")
+    other = original
+    if alias == "link":
+        other = tmp_path / "alias.png"
+        other.hardlink_to(original)
+    spec = (
+        {"frames": [0, 2], "output_pattern": str(tmp_path / "{frame}.png")}
+        if alias == "pattern"
+        else {"frame": 0, "output": str(original)}
+    )
+    reply = run(
+        script=str(SCRIPTS / "minimal.py"),
+        frames=3,
+        snapshots=[
+            {"kind": "screen_image", "inline": True, **spec},
+            {
+                "kind": "screen_image",
+                "inline": True,
+                "frame": "end",
+                "output": str(other),
+            },
+        ],
+    )
+    d = structured(reply)
+    assert reply.is_error and d["exit_status"] == "invalid" and not d["snapshots"]
+    assert "duplicate snapshot output" in d["errors"][0]["message"]
+    assert original.read_bytes() == b"untouched"
+
+
+def test_stop_dependent_collision_preserves_the_first_capture(tmp_path):
+    from PIL import Image
+
+    script = tmp_path / "demo.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8,8)\npyxel.run(lambda: None, lambda: pyxel.cls(pyxel.frame_count))\n"
+    )
+    target = tmp_path / "00002.png"
+    reply = run(
+        script=str(script),
+        frames=8,
+        until="pyxel.frame_count == 2",
+        snapshots=[
+            {"kind": "screen_image", "frame": 0, "output": str(target), "inline": True},
+            {
+                "kind": "screen_image",
+                "last": 1,
+                "output_pattern": str(tmp_path / "{frame}.png"),
+                "inline": True,
+            },
+        ],
+    )
+    d = structured(reply)
+    assert reply.is_error and d["errors"][0]["phase"] == "artifact"
+    assert "duplicate snapshot output" in d["errors"][0]["message"]
+    assert [s["frame"] for s in d["snapshots"]] == [0]
+    with Image.open(target) as img:
+        assert img.convert("RGB").getpixel((0, 0)) == (0, 0, 0)

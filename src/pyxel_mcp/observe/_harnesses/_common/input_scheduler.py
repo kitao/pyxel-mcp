@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import TypeAdapter
 from pydantic import ValidationError as ModelValidationError
 
@@ -54,7 +56,12 @@ class InputScheduler:
     def _verify_pyxel_constant(self, name: str, kind: str) -> None:
         import pyxel
 
-        if type(getattr(pyxel, name, None)) is not int:
+        pattern = (
+            r"GAMEPAD\d+_AXIS_"
+            if kind == "axis"
+            else r"KEY_|MOUSE_BUTTON_|GAMEPAD\d+_BUTTON_"
+        )
+        if not re.match(pattern, name) or type(getattr(pyxel, name, None)) is not int:
             raise ValidationError(f"unknown {kind} name: {name}")
 
     def advance_to_frame(self, frame: int) -> None:

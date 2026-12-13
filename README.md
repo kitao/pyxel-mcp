@@ -20,7 +20,10 @@ After installing, ask your MCP client to run a bundled game:
 
 > Use pyxel_info to find 10_platformer. Hold KEY_RIGHT for 30 frames and show me the first and last frames.
 
-The agent can use the returned script path, send input on frame 0, and request two inline screenshots. No game window or separate image viewer is needed.
+The agent can request both screenshots with one snapshot,
+`{"kind": "screen_image", "frames": [0, 29], "inline": true}`.
+To see what happened just before the player went back to the start, try
+[the example below](#example).
 
 ## Install
 
@@ -75,8 +78,8 @@ Pass a local file path as `script`. The four asset readers also accept a `.pyxre
 |---|---|
 | `lookup_api` | Installed Pyxel and Cube declarations, overloads, class members and available documentation. Use a name such as `Image.set` or `cube.Vec3.lerp`, `cube` for Cube's classes, or part of a name. Exact names also list same-named APIs, such as `Image.blt` for `blt`. |
 | `validate` | Syntax errors and recognizable Pyxel code patterns, without executing. |
-| `run` | Frames from `run()`, `show()`, or a manual `flip()` loop, with scheduled input, logs, and `state`, `screen_image`, `screen_grid`, or `video` snapshots. |
-| `pyxel_info` | Installed versions, Pyxel and Cube type stub paths, bundled examples, and resource URIs. |
+| `run` | Scheduled input, logs, line traces and snapshots of state, screens, pixel grids or video from `run()`, `show()` or a manual `flip()` loop. |
+| `pyxel_info` | Installed versions, default clock, frame stepping support, Pyxel and Cube type stub paths, bundled examples and resource URIs. |
 | `read_palette` | Palette colors and image-bank indices in use. |
 | `read_image` | Image-bank pixels and an optional PNG render. |
 | `read_tilemap` | Tile coordinates, source bank, usage counts, bounds, and an optional PNG. Set `bbox: [x, y, w, h]` in tiles for a specific selection. Up to 4,096 selected cells are returned as a grid. |
@@ -87,7 +90,11 @@ Every tool declares input and output schemas. A result includes `ok` and `errors
 
 Game scripts run in their own directory with their enclosing resources available. With `pyxel.run()` the MCP drives update and draw. With `pyxel.show()` it observes the displayed image. In manual loops each call to `pyxel.flip()` completes a frame. The frame budget, stop condition, and snapshots apply to all three forms. An explicit `pyxel.quit()` or `pyxel.reset()` ends the run and retains the last completed frame. When the harness handles a timeout, it returns completed frames and their snapshots. On macOS and Linux, an interrupted Python callback also gets a traceback showing where it stopped.
 
-Use `inline: true` for a single screen snapshot, asset PNG, or WAV to receive the media without choosing an output path. The server also returns the temporary file path for follow-up tools. A reply embeds up to 12 PNGs.
+Observations preserve the game's FPS, including its effect on Cube physics. On engines with headless frame stepping, audio advances with each presented frame. This includes a `pyxel.flip()` inside an update or draw callback. Use `realtime: true` when a script waits for audio to finish between frames or relies on elapsed wall time. To use real time for every request, set `PYXEL_HEADLESS_STEP=0` in the MCP server environment.
+
+Check `pyxel_info.default_clock` before a long run and `run.clock` for the clock used. With `realtime`, allow more than 20 seconds for 600 frames at 30 FPS. Engines without `headless_frame_stepping` always use real time. If a callback itself calls `pyxel.flip()` on one of these engines, the tool reports the unsupported operation and retains the frames observed before it.
+
+Use `inline: true` to see a screen or asset PNG or hear a WAV in a compatible client. For screenshots, omit paths with `frame`, `last`, or a list of up to 12 frame indices. The reply includes temporary paths for follow-up tools and embeds up to 12 PNGs in total. Range strings require an explicit `output_pattern`.
 
 ### Pyxel Cube
 
@@ -111,33 +118,57 @@ pre-2.0 resource files. See the
 
 ## Example
 
-For a game with a `score` attribute, hold right, jump at frame 25, and capture the frame when the score reaches 1.
+In `10_platformer`, a collision sends the player back to the start before the game draws the next screen. Use the path from `pyxel_info`. Hold right, jump on frame 25, and keep the three frames ending when the player returns to x = 0.
 
 ```json
 {
-  "script": "/absolute/path/game.py",
-  "frames": 600,
+  "script": "/absolute/path/10_platformer.py",
+  "frames": 120,
   "random_seed": 7,
   "inputs": [
     {"frame": 0, "buttons": ["KEY_RIGHT"]},
     {"frame": 25, "buttons": ["KEY_RIGHT", "KEY_SPACE"]},
     {"frame": 26, "buttons": ["KEY_RIGHT"]}
   ],
-  "until": "score >= 1",
+  "until": "__main__.player.x == 0",
   "snapshots": [
-    {"kind": "state", "frame": "end", "attrs": ["score", "player.x"]},
-    {"kind": "screen_image", "frame": "end", "scale": 3, "inline": true}
+    {"kind": "state", "last": 3, "attrs": ["__main__.player.x", "__main__.player.y"]},
+    {"kind": "screen_image", "last": 3, "scale": 3, "inline": true}
   ]
 }
 ```
 
-In games that keep state at module level, use a path such as `__main__.player.x` in both `attrs` and `until`. This also works when the update callback is a bound method, as in the bundled platformer.
+With the example in Pyxel 3.0.6, this returns frames 54, 55, and 56. The player's x coordinate goes from 106 to 108 to 0. Try jumping on frame 45 instead, releasing space on frame 46, and compare `until_met`. If the condition never matches, `last` still returns the final frames.
 
-The result reports `until_met`, the reached `frame_count`, the requested state values, the PNG path, and the PNG itself as image content. Button and axis sets persist until replaced. Mouse wheel deltas, input text, and dropped files apply on the scheduled frame only. Artifact paths you choose must be absolute. Read `log` even when `ok` is true, and inspect captured images directly when appearance matters.
+Use `last` (1–12) for a short history of completed frames. It reads stored state without evaluating properties. Use `frame: "end"` to read a property once on normal completion. State paths start on the bound update object. Use `__main__.` for script globals. Check `until_unresolved_frames` and `log` if an expected condition never fired.
+
+Button and axis sets persist until replaced. Mouse wheel deltas, input text, and dropped files apply on the scheduled frame only. Use distinct absolute output paths for artifacts you name.
+
+### What happened before the reset?
+
+The screen shows where the player reappeared. To see where the collision happened, replace the `until` field above with the `trace` field below. In Pyxel 3.0.6, line 242 of `10_platformer.py` calls `game_over()` inside the enemy loop. Check the line in your installed example if you use a different version.
+
+```json
+{
+  "trace": [
+    {"line": 242, "attrs": ["player.x", "player.y", "enemy.x", "enemy.y"], "stop": true}
+  ]
+}
+```
+
+The first event in `trace[0].events` gives the positions just before the call. The final state snapshot gives the position after the reset.
+
+| Frame | Observation | Player | Enemy |
+|---|---|---|---|
+| 55 | Completed frame | (108, 112) | |
+| 56 | Before `game_over()` | (110, 112) | (114, 112) |
+| 56 | Completed frame | (0, 0) | |
+
+Trace paths follow the code at that line. Here `enemy` is a local variable and `player` is a global. In a method, use `self.score` to inspect the score. Omit `stop` to continue playing and count repeated hits. The script stays unchanged.
 
 ## Resources
 
-- `pyxel://run-snapshots-schema` — complete `run.snapshots` grammar, including `"end"`, ranges, and `inline`.
+- `pyxel://run-snapshots-schema` — line traces, snapshots, frame selectors, inputs and stopping rules.
 - `pyxel://validation-patterns` — categories reported by `validate`.
 - `pyxel://palette/default` — default palette table.
 - `pyxel://examples/{name}` — source for a top-level example bundled with the installed Pyxel package.

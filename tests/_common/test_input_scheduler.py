@@ -89,3 +89,17 @@ def test_rejects_unknown_axis_name():
     events = [{"frame": 0, "axes": {"GAMEPAD1_AXIS_NONEXISTENT": 0.5}}]
     with pytest.raises(ValidationError, match="unknown axis"):
         InputScheduler(events)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"buttons": ["COLOR_RED"]},
+        {"buttons": ["GAMEPAD1_AXIS_LEFTX"]},
+        {"axes": {"KEY_RIGHT": 1}},
+        {"axes": {"MOUSE_WHEEL_Y": 1}},
+    ],
+)
+def test_rejects_constants_from_other_input_kinds(event):
+    with pytest.raises(ValidationError, match="unknown"):
+        InputScheduler([{"frame": 0, **event}])

@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import operator
 import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pyxel_mcp.contracts import FrameClock
 
 
 class RunNotCalledError(RuntimeError):
@@ -27,6 +32,21 @@ class QuitRequested(BaseException):
 STOP_CALLS = ("pyxel.quit()", "pyxel.reset()")
 
 
+def headless_step() -> Callable[[], None] | None:
+    import pyxel
+
+    step = getattr(pyxel.pyxel_binding, "_advance_headless_frame", None)
+    return step if callable(step) else None
+
+
+def frame_clock(
+    step: Callable[[], None] | None, *, realtime: bool = False
+) -> FrameClock:
+    if step is None or realtime or os.getenv("PYXEL_HEADLESS_STEP", "1") != "1":
+        return "realtime"
+    return "step"
+
+
 @dataclass
 class PreLoopState:
     """Captured at the pre-loop checkpoint."""
@@ -35,6 +55,9 @@ class PreLoopState:
     draw_callback: Callable | None = None
     app_instance: object | None = None  # update_callback.__self__ if bound; else None
     run_called: bool = False
+    advance_headless_frame: Callable[[], None] | None = None
+    clock: FrameClock | None = None
+    realtime_fps: int | None = None
     quit_requested: bool = False
     stop_call: str = STOP_CALLS[0]  # which call requested the stop
 
@@ -61,6 +84,7 @@ def headless_pyxel(
     on_run: Callable[[PreLoopState], None] | None = None,
     on_flip: Callable[[PreLoopState], None] | None = None,
     on_init: Callable[[], None] | None = None,
+    realtime: bool = False,
 ):
     """Context manager: sets SDL headless, intercepts pyxel.run, restores on exit.
 
@@ -80,7 +104,7 @@ def headless_pyxel(
     """
     import pyxel
 
-    state = PreLoopState()
+    state = PreLoopState(advance_headless_frame=headless_step())
 
     if random_seed is not None:
         pyxel.rseed(random_seed)
@@ -120,10 +144,12 @@ def headless_pyxel(
         )
 
     def _flip():
-        if state.run_called:
-            saved_flip()
-        elif on_flip is not None:
+        if state.quit_requested:
+            raise QuitRequested
+        if on_flip is not None:
             on_flip(state)
+        elif state.run_called:
+            saved_flip()
         else:
             # Asset readers stop at the first presented frame.
             _capture_run(_idle, _idle)
@@ -152,25 +178,37 @@ def headless_pyxel(
         # conflict with injected keyword arguments.
         init_args = inspect.signature(saved_init).bind(*args, **kwargs)
         init_args.arguments["headless"] = True
-        # Pyxel's `flip()` sleeps to maintain the fps target; under harness
-        # control the frame loop is driven externally (run.py), so Pyxel's
-        # internal fps only governs flip() wait. Forcing a high fps makes
-        # flip() near-instant and turns N-frame runs into <N/30 seconds rather
-        # than real-time playback. Game logic that reads pyxel.frame_count is
-        # unaffected (run.py sets it explicitly each iteration).
-        init_args.arguments["fps"] = 10000
-        # Pyxel keeps fps * capture_sec screens for screencasts. At the forced
-        # fps that buffer would grow by a full screen copy every frame, and its
-        # timing would be meaningless anyway; video snapshots replace it.
+        # Video snapshots handle recording; retain the game's own FPS for simulation.
         init_args.arguments["capture_sec"] = 0
         # pyxel.init chdirs to the directory of the file that called it. Seen
         # from Pyxel that file is this wrapper, so redo the move for the real
         # caller, exactly where `python game.py` would have ended up.
         caller_dir = os.path.dirname(sys._getframe(1).f_code.co_filename) or "."
+        # Select the audio clock before native init opens its device.
+        step_env = "PYXEL_HEADLESS_STEP"
+        previous_step = os.environ.get(step_env)
+        clock = "0" if realtime else os.environ.get(step_env, "1")
+        mode = frame_clock(state.advance_headless_frame, realtime=realtime)
+        use_realtime = on_flip is not None and mode == "realtime"
+        fps = init_args.arguments.get("fps")
+        if use_realtime and fps is not None:
+            # Share one conversion with native init, including integer-like objects.
+            fps = init_args.arguments["fps"] = operator.index(fps)
+        set_clock = on_flip is not None and clock != previous_step
+        if set_clock:
+            os.environ[step_env] = clock
         try:
             saved_init(*init_args.args, **init_args.kwargs)
         finally:
+            if set_clock:
+                if previous_step is None:
+                    os.environ.pop(step_env, None)
+                else:
+                    os.environ[step_env] = previous_step
             os.chdir(caller_dir)
+        state.clock = mode
+        if use_realtime:
+            state.realtime_fps = 30 if fps is None else fps
         if random_seed is not None:
             pyxel.rseed(random_seed)
 

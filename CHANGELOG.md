@@ -1,5 +1,15 @@
 # Change Log
 
+## 1.7.0
+
+- Inspect selected locals and globals just before a script line runs with `run.trace`. Count hits and optionally stop after drawing the first frame that reaches the line.
+- Capture the last 1–12 completed frames of state, pixel grids and screenshots in one run. Keep this history even if the next frame fails.
+- Request inline screenshots by frame list or history length without naming files. Reduce PNG response sizes while preserving pixels.
+- Preserve the game's FPS for simulation and Cube physics. Use frame stepping when available, report the active clock, and support real-time playback for games that wait for audio.
+- Count explicit `flip()` calls inside callbacks on engines with frame stepping. Report unsupported nested presentations on older engines.
+- Keep completed snapshots when a timeout interrupts game-loop shutdown.
+- Report unresolved stop conditions, skip empty stall signals, and catch mismatched input kinds and conflicting artifact paths.
+
 ## 1.6.0
 
 - Stop on `pyxel.reset()` instead of re-executing the harness process

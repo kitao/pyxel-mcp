@@ -10,6 +10,10 @@ from typing import Any
 
 from pyxel_mcp.api import stub_path
 from pyxel_mcp.observe._harnesses._common.error_capture import make_validation_error
+from pyxel_mcp.observe._harnesses._common.pyxel_patcher import (
+    frame_clock,
+    headless_step,
+)
 
 
 def _description(path: Path) -> str | None:
@@ -70,10 +74,14 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         stubs = str(base_path) if base_path.is_file() else ""
         cube_stubs = str(cube_path) if cube_path.is_file() else ""
         examples = _examples()
+        step = headless_step()
+        clock = frame_clock(step)
+        supports_step = step is not None
     except (ImportError, FileNotFoundError) as e:
         stubs = ""
         cube_stubs = ""
         examples = []
+        clock = supports_step = None
         errors.append(make_validation_error(f"pyxel module import failed: {e}"))
 
     # Resolve versions eagerly — _safe_version may append to `errors`, so compute
@@ -86,6 +94,8 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         "pyxel_mcp_version": pyxel_mcp_version,
         "pyxel_version": pyxel_version,
         "python_version": sys.version.split()[0],
+        "headless_frame_stepping": supports_step,
+        "default_clock": clock,
         "stubs_path": stubs,
         "cube_stubs_path": cube_stubs,
         "examples": examples,

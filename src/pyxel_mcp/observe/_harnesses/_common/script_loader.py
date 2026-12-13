@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 import types
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 
@@ -19,7 +21,11 @@ def resolve_script_path(script: str) -> Path:
     return p
 
 
-def load_script_module(script_path: Path) -> types.ModuleType:
+def load_script_module(
+    script_path: Path,
+    *,
+    watch: Callable[[types.CodeType], AbstractContextManager] | None = None,
+) -> types.ModuleType:
     """Execute the script as `__main__` from its own directory and return it.
 
     The working directory, `sys.path`, and `sys.argv` become what `python
@@ -41,6 +47,7 @@ def load_script_module(script_path: Path) -> types.ModuleType:
     # Imports, dataclass annotation resolution, and pickle all look up a
     # class's module through sys.modules. Keep the script registered through
     # its update/draw callbacks, just as when Python executes a script.
-    sys.modules["__main__"] = mod
-    exec(code, mod.__dict__)  # noqa: S102 - trusted local script, by design
+    with watch(code) if watch else nullcontext():
+        sys.modules["__main__"] = mod
+        exec(code, mod.__dict__)  # noqa: S102 - trusted local script, by design
     return mod

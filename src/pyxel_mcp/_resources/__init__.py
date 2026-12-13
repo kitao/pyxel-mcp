@@ -14,7 +14,7 @@ def _register_run_snapshots_schema(mcp) -> None:
     @mcp.resource(
         "pyxel://run-snapshots-schema",
         name="Run Snapshots Schema",
-        description="Full snapshot schema reference for the run tool's snapshots parameter.",
+        description="Run tool reference for line traces, snapshots, scheduled inputs and stopping rules.",
         mime_type="text/markdown",
     )
     def _read() -> str:

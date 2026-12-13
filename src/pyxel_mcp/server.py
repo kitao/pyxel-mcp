@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from pyxel_mcp._resources import register_resources
 from pyxel_mcp.api import lookup
 from pyxel_mcp.contracts import (
+    MAX_INLINE_IMAGES,
     ApiResult,
     AudioResult,
     AudioTarget,
@@ -41,6 +42,7 @@ from pyxel_mcp.contracts import (
     RunResult,
     SnapshotRequest,
     TilemapResult,
+    TracePoints,
     ValidateResult,
 )
 from pyxel_mcp.dispatch import dispatch
@@ -52,9 +54,6 @@ try:
 except FileNotFoundError:
     _INSTRUCTIONS = "pyxel-mcp instructions are missing from this installation."
 
-# Inline PNGs are cheap for Pyxel-sized screens, but an unbounded multi-frame
-# request could still flood one tool result. Extra frames stay on disk.
-MAX_INLINE_IMAGES = 12
 MAX_INLINE_AUDIO_BYTES = 4 * 1024 * 1024
 
 
@@ -179,15 +178,21 @@ def _discard_if_empty(root: Path | None) -> None:
 
 
 def _assign_inline_outputs(snapshots: list[dict[str, Any]]) -> Path | None:
-    """Give path-less inline screen_image requests one file each in a new directory."""
+    """Give each inline request its own filename or pattern in a fresh directory."""
     root: Path | None = None
     for index, snap in enumerate(snapshots):
         if snap.get("kind") != "screen_image" or not snap.get("inline"):
             continue
-        if "frame" not in snap or "output" in snap or "output_pattern" in snap:
+        if "output" in snap or "output_pattern" in snap:
             continue
         root = root or _inline_dir()
-        snap["output"] = str(root / f"{index}-frame-{snap['frame']}.png")
+        if "frame" in snap:
+            snap["output"] = str(root / f"{index}-frame-{snap['frame']}.png")
+        elif "last" in snap or (
+            isinstance(snap.get("frames"), list)
+            and len(snap["frames"]) <= MAX_INLINE_IMAGES
+        ):
+            snap["output_pattern"] = str(root / f"{index}-frame-{{frame}}.png")
     return root
 
 
@@ -218,8 +223,8 @@ def _rendered_path(result: dict[str, Any], inline: bool) -> list[str]:
     description=(
         "Run a Pyxel script headlessly for a frame budget or until a condition "
         "holds, with scheduled input and state, screen, or video capture. "
-        "screen_image snapshots with inline=true also return the PNG as image "
-        "content, and a single inline frame may omit its output path."
+        "Use last=3 in state and inline screen_image snapshots to see the "
+        "lead-up to an event. Use trace to inspect locals before a script line runs."
     ),
     annotations=_annotations("Run Pyxel script headlessly", pure=False),
     structured_output=True,
@@ -240,7 +245,23 @@ def run(
         ),
     ] = 10,
     stall_window_frames: PositiveInt | None = None,
-    until: NonEmptyStr | None = None,
+    until: Annotated[
+        NonEmptyStr,
+        Field(
+            description=(
+                "Stop after the first frame matching a Python expression, e.g. score >= 1. "
+                "Use __main__.player.x for globals in class-based games."
+            )
+        ),
+    ]
+    | None = None,
+    realtime: Annotated[
+        bool,
+        Field(
+            description="Use wall-clock pacing and audio, including while game code waits between frames."
+        ),
+    ] = False,
+    trace: TracePoints | None = None,
 ) -> Annotated[CallToolResult, RunResult]:
     """Drive a trusted local script through deterministic headless frames."""
     snapshot_payload = _json_list(snapshots)
@@ -254,6 +275,8 @@ def run(
         "timeout": timeout,
         "stall_window_frames": stall_window_frames,
         "until": until,
+        "realtime": realtime,
+        "trace": _json_list(trace),
     }
     try:
         result = dispatch("run", payload, timeout=timeout + 5)
@@ -273,7 +296,7 @@ def validate(script: NonEmptyStr) -> Annotated[CallToolResult, ValidateResult]:
 
 
 @mcp.tool(
-    description="Report installed versions, Pyxel and Cube type stub paths, examples, and resource URIs.",
+    description="Report installed versions, default frame clock, stepping support, Pyxel and Cube type stub paths, examples, and resource URIs.",
     annotations=_annotations("Pyxel environment info", pure=True),
     structured_output=True,
 )

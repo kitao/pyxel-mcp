@@ -37,6 +37,9 @@ def test_validate_via_subprocess():
         {"inputs": [{"frame": 0, "mouse_pos": [1]}]},
         {"inputs": [{"frame": 0, "buttons": ["init"]}]},
         {"inputs": [{"frame": 0, "axes": {"init": 0.5}}]},
+        {"trace": [{"line": 3}]},
+        {"trace": [{"line": 1}, {"line": 1}]},
+        {"trace": [{"line": 1, "attrs": ["app.save()"]}]},
     ],
 )
 def test_invalid_requests_are_rejected_before_script_execution(tmp_path, fields):
@@ -49,6 +52,45 @@ def test_invalid_requests_are_rejected_before_script_execution(tmp_path, fields)
     assert result["exit_status"] == "invalid"
     assert result["errors"][0]["phase"] == "validation"
     assert not marker.exists()
+
+
+def test_trace_follows_manual_flip_and_excludes_script_cleanup(tmp_path):
+    script = tmp_path / "manual.py"
+    script.write_text(
+        "import pyxel\n"
+        "def present(x):\n"
+        "    pyxel.cls(x)\n"
+        "pyxel.init(8, 8)\n"
+        "try:\n"
+        "    for i in range(1, 7):\n"
+        "        present(i)\n"
+        "        if i == 3:\n"
+        "            present(i+1)\n"
+        "        pyxel.flip()\n"
+        "finally:\n"
+        "    present(9)\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 6,
+            "trace": [
+                {"line": 3, "attrs": ["x"], "last": 2},
+                {"line": 9, "stop": True},
+            ],
+            "snapshots": [{"kind": "screen_grid", "last": 2, "bbox": [0, 0, 1, 1]}],
+        },
+    )
+    assert result["ok"] and result["frame_count"] == 3
+    draw, extra = result["trace"]
+    assert draw["hits"] == 4 and extra["hits"] == 1
+    assert [(e["frame"], e["order"], e["values"]["x"]) for e in draw["events"]] == [
+        (2, 2, 3),
+        (2, 4, 4),
+    ]
+    assert extra["events"][0]["order"] == 3
+    assert [snap["grid"] for snap in result["snapshots"]] == [[[2]], [[4]]]
 
 
 def test_frames_run_before_the_script_can_reach_post_run_code(tmp_path):
@@ -527,6 +569,7 @@ def test_hung_update_times_out_with_completed_frames_and_location(tmp_path):
             "frames": 100,
             "timeout": 1,
             "snapshots": [
+                {"kind": "state", "last": 2, "attrs": ["n"]},
                 {"kind": "state", "frame": "end", "attrs": ["n"]},
                 {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]},
             ],
@@ -539,7 +582,8 @@ def test_hung_update_times_out_with_completed_frames_and_location(tmp_path):
     assert error["phase"] == "game_loop" and error["frame"] == 5
     assert re.search(r'hang\.py", line [78], in update', error["traceback"])
     assert "_expire" not in error["traceback"]
-    state, grid = result["snapshots"]
+    prev, current, state, grid = result["snapshots"]
+    assert prev["values"] == {"n": 4} and current == state
     assert state["values"] == {"n": 5}
     assert grid["grid"] == [[5]]
 
@@ -636,3 +680,235 @@ def test_timeout_in_state_getter_keeps_matching_end_frame(tmp_path, when):
     last = result["snapshots"][-1]
     assert last["frame"] == 2 and last["values"] == {"n": 3}
     assert "in slow" in result["errors"][0]["traceback"]
+
+
+@pytest.mark.parametrize(("fps", "expected_distance"), [(30, 465.0), (60, 116.25)])
+def test_cube_gravity_uses_the_game_fps(tmp_path, fps, expected_distance):
+    script = tmp_path / "fall.py"
+    script.write_text(
+        f"""import pyxel
+from pyxel.cube import Collider, Node, Vec3
+pyxel.init(8, 8, fps={fps})
+scene, body = Node(), Node()
+body.collider = Collider(mass=1, radius=1, gravity=9, gravity_direction=Vec3(0,-1,0), linear_damp=0)
+scene.add_child(body)
+def update():
+    global distance
+    scene.update()
+    distance = -body.transform.pos.y
+pyxel.run(update, lambda: pyxel.cls(0))
+"""
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 30,
+            "snapshots": [{"kind": "state", "frame": 29, "attrs": ["distance"]}],
+        },
+    )
+    assert result["ok"], result["errors"]
+    # Sum of 30 gravity steps, allowing for the engine's single-precision arithmetic.
+    assert result["snapshots"][0]["values"]["distance"] == pytest.approx(
+        expected_distance, rel=1e-6
+    )
+
+
+def test_realtime_audio_can_finish_before_run_and_during_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYXEL_HEADLESS_STEP", "1")
+    script = tmp_path / "audio_wait.py"
+    script.write_text(
+        """import time, pyxel
+pyxel.init(8, 8)
+pyxel.sounds[0].set("c3", "p", "5", "n", 12)
+completed = []
+def play_and_wait(stage):
+    pyxel.play(0, 0)
+    while pyxel.play_pos(0) is not None:
+        time.sleep(0.005)
+    completed.append(stage)
+play_and_wait("intro")
+pyxel.run(lambda: play_and_wait("update"), lambda: pyxel.cls(9))
+"""
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 1,
+            "realtime": True,
+            "timeout": 4,
+            "snapshots": [
+                {"kind": "state", "frame": 0, "attrs": ["completed"]},
+                {"kind": "screen_grid", "frame": 0, "bbox": [0, 0, 1, 1]},
+            ],
+        },
+    )
+    assert result["ok"], result["errors"]
+    state, screen = result["snapshots"]
+    assert state["values"]["completed"] == ["intro", "update"]
+    assert screen["grid"] == [[9]]
+
+
+@pytest.mark.parametrize("manual_first", [False, True])
+def test_realtime_run_keeps_its_own_update_interval(tmp_path, manual_first):
+    script = tmp_path / "first_interval.py"
+    prelude = "pyxel.flip()\ntime.sleep(0.1)" if manual_first else ""
+    script.write_text(
+        f"""import time, pyxel
+pyxel.init(8, 8, fps=5)
+{prelude}
+starts = []
+pyxel.run(lambda: starts.append(time.monotonic()), lambda: pyxel.cls(0))
+"""
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 3 + int(manual_first),
+            "realtime": True,
+            "snapshots": [{"kind": "state", "frame": "end", "attrs": ["starts"]}],
+        },
+    )
+    assert result["ok"], result["errors"]
+    first, second, third = result["snapshots"][0]["values"]["starts"]
+    # Slower CI may run late. A shared manual clock would make the third update early.
+    assert second - first >= 0.15 and third - first >= 0.35
+
+
+@pytest.mark.parametrize("callback", ["update", "draw"])
+@pytest.mark.parametrize("budget", [2, 3])
+@pytest.mark.parametrize("realtime", [False, True])
+def test_flip_inside_callback_observes_each_presentation(
+    tmp_path, callback, budget, realtime
+):
+    import pyxel
+
+    script = tmp_path / "inner_flip.py"
+    script.write_text(
+        f"""import pyxel
+pyxel.init(8, 8, fps=60)
+def mark(color):
+    global observed
+    observed = [pyxel.frame_count, color, pyxel.btnp(pyxel.KEY_A),
+                pyxel.btnr(pyxel.KEY_A), pyxel.btnp(pyxel.KEY_B), pyxel.input_text]
+    pyxel.cls(color)
+def inner_flip():
+    if pyxel.frame_count == 1:
+        mark(2)
+        pyxel.flip()
+        print("resumed after flip")
+        mark(3)
+def update():
+    if "{callback}" == "update":
+        inner_flip()
+def draw():
+    if pyxel.frame_count == 0:
+        mark(1)
+    elif "{callback}" == "draw":
+        inner_flip()
+pyxel.run(update, draw)
+"""
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": budget,
+            "realtime": realtime,
+            "inputs": [
+                {"frame": 1, "buttons": ["KEY_A"], "input_text": "one"},
+                {"frame": 2, "buttons": ["KEY_B"]},
+            ],
+            "snapshots": [
+                {"kind": "state", "frames": "all", "attrs": ["observed"]},
+                {"kind": "screen_grid", "frames": "all", "bbox": [0, 0, 1, 1]},
+                {"kind": "state", "last": 2, "attrs": ["observed"]},
+                {"kind": "screen_grid", "last": 2, "bbox": [0, 0, 1, 1]},
+                {"kind": "state", "frame": "end", "attrs": ["observed"]},
+                {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]},
+            ],
+        },
+    )
+    if hasattr(pyxel.pyxel_binding, "_advance_headless_frame"):
+        assert result["ok"], result["errors"]
+        assert result["frame_count"] == budget
+        assert ("resumed after flip" in result["log"]) == (budget == 3)
+    else:
+        assert not result["ok"] and result["exit_status"] == "invalid"
+        assert result["frame_count"] == 1
+        error = result["errors"][0]
+        assert error["phase"] == "game_loop" and error["frame"] == 1
+        assert "flip" in error["message"] and "callback" in error["message"]
+        assert "resumed after flip" not in result["log"]
+
+    expected = [
+        [0, 1, False, False, False, ""],
+        [1, 2, True, False, False, "one"],
+        [2, 3, False, True, True, ""],
+    ][: result["frame_count"]]
+    # The history and end snapshots repeat only completed presentations.
+    expected.extend(expected[-2:])
+    expected.append(expected[-1])
+    states = [s for s in result["snapshots"] if s["kind"] == "state"]
+    screens = [s for s in result["snapshots"] if s["kind"] == "screen_grid"]
+    expected_frames = [row[0] for row in expected]
+    assert [s["frame"] for s in states] == expected_frames
+    assert [s["frame"] for s in screens] == expected_frames
+    assert [s["values"]["observed"] for s in states] == expected
+    assert [s["grid"] for s in screens] == [[[row[1]]] for row in expected]
+
+
+@pytest.mark.parametrize(
+    ("cleanup", "status"),
+    [
+        ("pyxel.quit()", "ok"),
+        ("suppress", "ok"),
+        pytest.param(
+            "time.sleep(2)",
+            "timeout",
+            marks=pytest.mark.skipif(
+                not hasattr(signal, "setitimer"), reason="requires a POSIX timer"
+            ),
+        ),
+    ],
+)
+def test_inner_flip_finalizes_end_snapshots_once(tmp_path, cleanup, status):
+    import pyxel
+
+    script = tmp_path / "flip_cleanup.py"
+    body = (
+        "with suppress(BaseException):\n        pyxel.flip()"
+        if cleanup == "suppress"
+        else f"try:\n        pyxel.flip()\n    finally:\n        {cleanup}"
+    )
+    script.write_text(
+        f"""import time, pyxel
+from contextlib import suppress
+pyxel.init(8, 8)
+def update():
+    pyxel.cls(3)
+    {body}
+def draw():
+    raise AssertionError("draw ran after the frame budget was exhausted")
+pyxel.run(update, draw)
+"""
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 1,
+            "timeout": 1,
+            "snapshots": [
+                {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]}
+            ],
+        },
+    )
+    if hasattr(pyxel.pyxel_binding, "_advance_headless_frame"):
+        assert result["exit_status"] == status and result["frame_count"] == 1, result
+        assert [(s["frame"], s["grid"]) for s in result["snapshots"]] == [(0, [[3]])]
+    else:
+        assert not result["ok"] and result["frame_count"] == 0
+        assert "flip" in result["errors"][0]["message"] and result["snapshots"] == []

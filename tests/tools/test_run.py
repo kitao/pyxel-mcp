@@ -1,9 +1,11 @@
 """Tests for run() — dynamic execution driver."""
 
 import random
+import sys
 
 import pytest
 
+from pyxel_mcp.observe._harnesses.tools import run as driver
 from pyxel_mcp.observe._harnesses.tools.run import run as run_tool
 from tests.conftest import SCRIPTS
 
@@ -13,6 +15,44 @@ def test_minimal_script_completes():
     assert result["exit_status"] == "ok"
     assert result["frame_count"] == 3
     assert result["errors"] == []
+
+
+def test_timeout_during_callback_shutdown_keeps_completed_observations(
+    tmp_path, monkeypatch
+):
+    script = tmp_path / "shutdown.py"
+    script.write_text(
+        "import pyxel\n"
+        "pyxel.init(8, 8)\n"
+        "n = 0\n"
+        "def update():\n"
+        "    global n\n"
+        "    n += 1\n"
+        "    if n == 3: pyxel.quit()\n"
+        "pyxel.run(update, lambda: pyxel.cls(n))\n"
+    )
+    # Deliver the deadline exactly as the loop starts finalizing. Real timers
+    # can land here too, but the timing window is only a few instructions.
+    disarm = driver._DeadlineAlarm.disarm
+
+    def interrupt(alarm):
+        if isinstance(sys.exception(), driver.QuitRequested):
+            raise driver._DeadlineExceeded
+        disarm(alarm)
+
+    monkeypatch.setattr(driver._DeadlineAlarm, "disarm", interrupt)
+    result = run_tool(
+        {
+            "script": str(script),
+            "frames": 10,
+            "snapshots": [
+                {"kind": "state", "last": 2, "attrs": ["n"]},
+                {"kind": "state", "frame": "end", "attrs": ["n"]},
+            ],
+        }
+    )
+    assert result["exit_status"] == "timeout" and result["frame_count"] == 2
+    assert [s["values"]["n"] for s in result["snapshots"]] == [1, 2, 2]
 
 
 def test_random_seed_seeds():
@@ -299,8 +339,16 @@ def test_run_with_screen_image_snapshot(tmp_path):
     assert out.exists()
 
 
-def test_screen_snapshot_is_captured_before_flip(monkeypatch, tmp_path):
+def _patch_callback_presentation(monkeypatch, replacement):
     import pyxel
+
+    if hasattr(pyxel.pyxel_binding, "_advance_headless_frame"):
+        monkeypatch.setattr(pyxel.pyxel_binding, "_advance_headless_frame", replacement)
+    else:
+        monkeypatch.setattr(pyxel, "flip", replacement)
+
+
+def test_screen_snapshot_is_captured_before_flip(monkeypatch, tmp_path):
 
     from pyxel_mcp.observe._harnesses.tools import run as run_module
 
@@ -315,7 +363,7 @@ def test_screen_snapshot_is_captured_before_flip(monkeypatch, tmp_path):
             "size": [1, 1],
         }
 
-    monkeypatch.setattr(pyxel, "flip", lambda: events.append("flip"))
+    _patch_callback_presentation(monkeypatch, lambda: events.append("flip"))
     monkeypatch.setattr(run_module._si_kind, "capture", capture)
 
     result = run_tool(
@@ -337,8 +385,6 @@ def test_screen_snapshot_is_captured_before_flip(monkeypatch, tmp_path):
 
 
 def test_end_snapshot_keeps_the_last_drawn_frame_before_flip(monkeypatch, tmp_path):
-    import pyxel
-
     from pyxel_mcp.observe._harnesses.tools import run as run_module
 
     events = []
@@ -353,7 +399,7 @@ def test_end_snapshot_keeps_the_last_drawn_frame_before_flip(monkeypatch, tmp_pa
             "size": [1, 1],
         }
 
-    monkeypatch.setattr(pyxel, "flip", lambda: events.append("flip"))
+    _patch_callback_presentation(monkeypatch, lambda: events.append("flip"))
     monkeypatch.setattr(run_module._si_kind, "capture", capture)
 
     result = run_tool(
@@ -375,12 +421,10 @@ def test_end_snapshot_keeps_the_last_drawn_frame_before_flip(monkeypatch, tmp_pa
 
 
 def test_flip_failure_keeps_the_completed_frame_and_snapshot(monkeypatch):
-    import pyxel
-
     def fail_flip():
         raise RuntimeError("flip failed")
 
-    monkeypatch.setattr(pyxel, "flip", fail_flip)
+    _patch_callback_presentation(monkeypatch, fail_flip)
 
     result = run_tool(
         {
@@ -989,3 +1033,38 @@ def test_screen_image_inline_flag_is_echoed_and_validated(tmp_path):
     )
     assert rejected["exit_status"] == "invalid"
     assert "inline" in rejected["errors"][0]["message"]
+
+
+def test_input_after_budget_is_reported_without_invalidating_a_shorter_replay():
+    result = run_tool(
+        {
+            "script": str(SCRIPTS / "minimal.py"),
+            "frames": 2,
+            "inputs": [{"frame": 2, "buttons": ["KEY_RIGHT"]}],
+        }
+    )
+    assert result["ok"]
+    assert "outside the frame budget" in result["log"] and "frame 2" in result["log"]
+
+
+def test_video_fallback_cannot_overwrite_a_gif(tmp_path, monkeypatch):
+    from pyxel_mcp.observe._harnesses._common.snapshot_kinds import video
+
+    monkeypatch.setattr(video, "_ffmpeg_available", lambda: False)
+    result = run_tool(
+        {
+            "script": str(SCRIPTS / "minimal.py"),
+            "frames": 2,
+            "snapshots": [
+                {
+                    "kind": "video",
+                    "start_frame": 0,
+                    "end_frame": 2,
+                    "output": str(tmp_path / name),
+                }
+                for name in ("test.mp4", "test.gif")
+            ],
+        }
+    )
+    assert result["exit_status"] == "invalid"
+    assert not list(tmp_path.iterdir())

@@ -20,6 +20,12 @@ def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+def output_path(requested: Path) -> Path:
+    if requested.suffix.lower() == ".mp4" and not _ffmpeg_available():
+        return requested.with_suffix(".gif")
+    return requested
+
+
 class VideoAccumulator:
     def __init__(self, snapshot: dict[str, Any]):
         out = Path(snapshot["output"])
@@ -30,6 +36,7 @@ class VideoAccumulator:
             )
         self.snapshot = snapshot
         self.requested_output = out
+        self.output = output_path(out)
         self.start_frame = int(snapshot["start_frame"])
         self.end_frame = int(snapshot["end_frame"])
         self.fps = int(snapshot.get("fps", 30))
@@ -59,15 +66,12 @@ class VideoAccumulator:
 
     def _encode(self) -> dict[str, Any]:
         warnings: list[str] = []
-        out = self.requested_output
+        out = self.output
         out.parent.mkdir(parents=True, exist_ok=True)
 
         target_format = out.suffix.lower().lstrip(".")
-        if target_format == "mp4" and not _ffmpeg_available():
-            new_out = out.with_suffix(".gif")
-            warnings.append(f"ffmpeg unavailable; fell back to GIF: {new_out}")
-            out = new_out
-            target_format = "gif"
+        if out != self.requested_output:
+            warnings.append(f"ffmpeg unavailable; fell back to GIF: {out}")
 
         if target_format == "gif":
             if self.frames:

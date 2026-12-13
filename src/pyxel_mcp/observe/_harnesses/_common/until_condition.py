@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import ModuleType
 from typing import Any
 
 # Minimal builtins whitelist. The observed script is trusted local code;
@@ -50,6 +51,7 @@ class UntilCondition:
         self.expr = expr
         self._code = compile(expr, "<until>", "eval")  # SyntaxError propagates
         self.pending_warning: str | None = None
+        self.unresolved_frames = 0
         self._warned = False
 
     def evaluate(self, target: object, *, module: object | None = None) -> bool:
@@ -62,6 +64,7 @@ class UntilCondition:
                 namespace["__main__"] = module
             return bool(eval(self._code, namespace, namespace))
         except (NameError, AttributeError) as e:
+            self.unresolved_frames += 1
             if not self._warned:
                 self._warned = True
                 self.pending_warning = (
@@ -69,6 +72,15 @@ class UntilCondition:
                     f"name or attribute ({type(e).__name__}: {e}); treating as "
                     "not yet satisfied"
                 )
+                if (
+                    isinstance(e, NameError)
+                    and type(module) is ModuleType
+                    and target is not module
+                    and e.name in vars(module)
+                ):
+                    self.pending_warning += (
+                        f". For the script global, use __main__.{e.name}"
+                    )
             return False
         except Exception as e:
             raise UntilError(
