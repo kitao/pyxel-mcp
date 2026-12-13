@@ -181,16 +181,22 @@ def _assign_inline_outputs(snapshots: list[dict[str, Any]]) -> Path | None:
     """Give each inline request its own filename or pattern in a fresh directory."""
     root: Path | None = None
     for index, snap in enumerate(snapshots):
-        if snap.get("kind") != "screen_image" or not snap.get("inline"):
+        if snap.get("kind") not in ("screen_image", "changes") or not snap.get(
+            "inline"
+        ):
             continue
         if "output" in snap or "output_pattern" in snap:
             continue
         root = root or _inline_dir()
         if "frame" in snap:
             snap["output"] = str(root / f"{index}-frame-{snap['frame']}.png")
-        elif "last" in snap or (
-            isinstance(snap.get("frames"), list)
-            and len(snap["frames"]) <= MAX_INLINE_IMAGES
+        elif (
+            snap["kind"] == "changes"
+            or "last" in snap
+            or (
+                isinstance(snap.get("frames"), list)
+                and len(snap["frames"]) <= MAX_INLINE_IMAGES
+            )
         ):
             snap["output_pattern"] = str(root / f"{index}-frame-{{frame}}.png")
     return root
@@ -208,9 +214,10 @@ def _inline_render_path(
 
 def _inline_snapshot_paths(result: dict[str, Any]) -> list[str]:
     return [
-        snapshot["path"]
+        image["path"]
         for snapshot in result.get("snapshots", [])
-        if snapshot.get("kind") == "screen_image" and snapshot.get("inline")
+        for image in snapshot.get("images", [snapshot])
+        if image.get("kind") == "screen_image" and image.get("inline")
     ]
 
 
@@ -224,7 +231,8 @@ def _rendered_path(result: dict[str, Any], inline: bool) -> list[str]:
         "Run a Pyxel script headlessly for a frame budget or until a condition "
         "holds, with scheduled input and state, screen, or video capture. "
         "Use last=3 in state and inline screen_image snapshots to see the "
-        "lead-up to an event. Use trace to inspect locals before a script line runs."
+        "lead-up to an event. Use changes with on=['score'] to find transitions "
+        "without stopping. Use trace to inspect locals before a script line runs."
     ),
     annotations=_annotations("Run Pyxel script headlessly", pure=False),
     structured_output=True,
@@ -329,7 +337,7 @@ def read_palette(script: AssetPath) -> Annotated[CallToolResult, PaletteResult]:
 
 @mcp.tool(
     description=(
-        "Read palette-index pixels from a Pyxel image-bank region and optionally "
+        "Read a Pyxel image-bank region (pixels up to 4096 cells) and optionally "
         "render it to PNG; inline=true returns the render as image content and "
         "makes render_path optional."
     ),

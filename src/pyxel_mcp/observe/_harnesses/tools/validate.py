@@ -632,7 +632,7 @@ def _check_draw_body(
                         child.lineno,
                         child.col_offset,
                         "anti_pattern.cls_missing",
-                        f"pyxel.{api}() called before pyxel.cls() in draw() — screen will accumulate ghost trails",
+                        f"pyxel.{api}() called before pyxel.cls() in draw(). Previous pixels may remain unless the scene is fully redrawn.",
                     )
                 )
                 return False

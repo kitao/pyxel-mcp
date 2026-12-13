@@ -189,7 +189,9 @@ def _resolve_path(
     return cur, True
 
 
-def trace_scalar(value: object, root: str, path: str) -> tuple[Any, str | None]:
+def stored_scalar(
+    value: object, path: str, *, root: str = ""
+) -> tuple[Any, str | None]:
     """Read a selected scalar without retaining a game object or calling repr."""
     try:
         if "[" in root:
@@ -213,7 +215,12 @@ def trace_scalar(value: object, root: str, path: str) -> tuple[Any, str | None]:
             value.encode()
         except UnicodeEncodeError:
             return None, "invalid Unicode"
-    return _serialize_value(value), None
+    return value, None
+
+
+def trace_scalar(value: object, root: str, path: str) -> tuple[Any, str | None]:
+    value, reason = stored_scalar(value, path, root=root)
+    return _serialize_value(value), reason
 
 
 def _top_level_scalars(target: object) -> dict[str, Any]:

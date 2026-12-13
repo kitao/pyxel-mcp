@@ -56,7 +56,7 @@ _ROWS: list[tuple[str, str, str, str]] = [
     (
         "anti_pattern.cls_missing",
         "warning",
-        "The draw callback passed to pyxel.run, or a draw method it delegates to before clearing, calls a pixel-emitting API (blt, bltm, blt3d, bltm3d, pset, line, rect, rectb, circ, circb, elli, ellib, tri, trib, fill, text) before pyxel.cls(), so last frame's pixels remain as ghost trails. An opaque blt/bltm from (0, 0) spanning the screen counts as the clear. Draw methods reached only after the clear are not checked.",
+        "The draw callback passed to pyxel.run, or a draw method it delegates to before clearing, calls a pixel-emitting API (blt, bltm, blt3d, bltm3d, pset, line, rect, rectb, circ, circb, elli, ellib, tri, trib, fill, text) before pyxel.cls(), so pixels from the preceding frame may remain. No change is needed for an intentional trail or a complete repaint. An opaque blt/bltm from (0, 0) spanning the screen counts as the clear. Draw methods reached only after the clear are not checked.",
         "Make pyxel.cls(BG) or a full-screen backdrop blit the first drawing statement of the callback, or of the draw method it hands the frame to (assignments, conditional returns, and pal/dither calls may precede it).",
     ),
     (

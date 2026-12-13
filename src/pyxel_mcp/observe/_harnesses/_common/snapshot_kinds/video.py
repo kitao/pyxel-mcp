@@ -37,9 +37,10 @@ class VideoAccumulator:
         self.snapshot = snapshot
         self.requested_output = out
         self.output = output_path(out)
+        self.game_fps: int | None = None
         self.start_frame = int(snapshot["start_frame"])
         self.end_frame = int(snapshot["end_frame"])
-        self.fps = int(snapshot.get("fps", 30))
+        self.fps = snapshot.get("fps", 30)
         self.scale = int(snapshot.get("scale", 1))
         self.frames: list[Image.Image] = []
         self._tempdir = tempfile.mkdtemp(prefix="pyxel-mcp-video-")
@@ -54,6 +55,11 @@ class VideoAccumulator:
             )
         self.frames.append(img)
 
+    def match_fps(self, game_fps: int) -> None:
+        if self.fps == "game":
+            self.fps = game_fps
+        self.game_fps = game_fps
+
     def encode(self) -> dict[str, Any]:
         try:
             return self._encode()
@@ -66,6 +72,10 @@ class VideoAccumulator:
 
     def _encode(self) -> dict[str, Any]:
         warnings: list[str] = []
+        if self.game_fps is not None and self.fps != self.game_fps:
+            warnings.append(
+                f"Game runs at {self.game_fps} fps. Requested playback is {self.fps} fps."
+            )
         out = self.output
         out.parent.mkdir(parents=True, exist_ok=True)
 

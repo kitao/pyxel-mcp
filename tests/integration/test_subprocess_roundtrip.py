@@ -912,3 +912,33 @@ pyxel.run(update, draw)
     else:
         assert not result["ok"] and result["frame_count"] == 0
         assert "flip" in result["errors"][0]["message"] and result["snapshots"] == []
+
+
+def test_simultaneous_key_presses_follow_input_order(tmp_path):
+    script = tmp_path / "keys.py"
+    script.write_text(
+        "import pyxel\n"
+        "pyxel.init(8, 8)\n"
+        "def update():\n"
+        "    global pressed\n"
+        "    pressed = ''.join(map(chr, pyxel.input_keys))\n"
+        "pyxel.run(update, lambda: pyxel.cls(0))\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 6,
+            "inputs": [
+                {"frame": 0, "buttons": ["KEY_C", "KEY_A", "KEY_C", "KEY_B"]},
+                {"frame": 1, "buttons": ["KEY_B", "KEY_A", "KEY_C"]},
+                {"frame": 2, "buttons": []},
+                {"frame": 3, "buttons": ["KEY_B", "KEY_A", "KEY_C"]},
+                {"frame": 4, "buttons": ["KEY_D", "KEY_B", "KEY_E"]},
+            ],
+            "snapshots": [{"kind": "state", "frames": "all", "attrs": ["pressed"]}],
+        },
+    )
+    assert result["ok"], result["errors"]
+    pressed = [s["values"]["pressed"] for s in result["snapshots"]]
+    assert pressed == ["cab", "", "", "bac", "de", ""]

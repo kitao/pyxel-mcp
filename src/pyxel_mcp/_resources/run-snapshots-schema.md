@@ -8,7 +8,7 @@ must include `"kind"` plus kind-specific fields described below.
 ## Output paths — always absolute
 
 Snapshot fields that name output files (`output` for `screen_image` /
-`video`, `output_pattern` for multi-frame `screen_image`) **must be
+`video`, `output_pattern` for multi-frame `screen_image` or `changes`) **must be
 absolute paths**. Relative paths and unexpanded `~` paths are validation
 errors. Use distinct destinations for each artifact, including expanded patterns and GIF fallbacks. Construct paths with `os.path.abspath(...)`,
 `pathlib.Path(...).resolve()`, or an already-expanded absolute temp path.
@@ -62,7 +62,7 @@ Find an executable line in the main script, counting from 1. Pick a statement in
 
 Tracing is optional and can add overhead, especially on Python 3.11 and in tight loops. It observes the main script only. Imported files, background threads and property calls made to evaluate snapshots or conditions are outside its scope.
 
-## Snapshot Kinds (4)
+## Snapshot Kinds (5)
 
 ### 1. screen_image
 
@@ -228,7 +228,7 @@ game logic (scores, positions, flags) without image comparison.
 
 ### 4. video
 
-Encodes a frame range to GIF or MP4. Unlike other kinds, `video` does not
+Encodes a frame range to GIF or MP4. A video does not
 accept `frames` or `last`. Use `start_frame`/`end_frame` instead.
 
 **Input:**
@@ -246,7 +246,7 @@ accept `frames` or `last`. Use `start_frame`/`end_frame` instead.
 - `start_frame`: first frame to include (inclusive). Must be >= 0.
 - `end_frame`: last frame (exclusive). Must be <= `frames` (the `run` `frames` parameter).
 - `start_frame` must be strictly less than `end_frame`.
-- `fps`: frames per second for playback. Default `30`.
+- `fps` sets playback speed. Pass `"game"` for the FPS from `pyxel.init`, or a positive integer. The default is 30. A different playback speed produces a warning and leaves simulation timing unchanged.
 - `output`: file path; extension determines format — `.gif` or `.mp4`.
 - `scale`: integer zoom factor; nearest-neighbor only. Default `1`.
 - `frames` range syntax NOT accepted for video — use `start_frame`/`end_frame` only.
@@ -275,11 +275,27 @@ accept `frames` or `last`. Use `start_frame`/`end_frame` instead.
 
 ---
 
+### 5. changes
+
+Find several transitions without choosing frame numbers or stopping play. For example, watch a score increase and return to zero on retry. Put one entry like this in `snapshots`.
+
+```json
+{"kind":"changes","on":["score"],"attrs":["lives"],"inline":true}
+```
+
+- Choose 1–12 stored scalar paths for `on` and up to 12 optional context paths for `attrs`. Context alone never triggers an event. Use the same roots as `state`, including `__main__.score` for a script global. Each path allows up to 160 characters, dots and non-negative indices such as `items[0].x`. Properties and custom indexing are skipped. Plain numbers, booleans, strings up to 200 characters and `None` are supported. Integers must fit in 512 bits.
+- The first completed frame sets the baseline. Each later completed frame with at least one changed watched value counts once. A type change counts too. Comparisons require two adjacent readings for the same path. Check `unavailable_frames` for counts per path and `warnings` for reasons. Other paths are still compared.
+- `first` and `last` contain a frame number and its available `values`. The result gives the total `count`, the first 12 `events` and the number `omitted`. Each event adds `before` with the previous values of the paths that changed. A field that changes and changes back within one frame needs a line trace.
+- By default only values are returned. Set `inline: true` or supply an absolute `output_pattern` ending in `.png` with literal `{frame}` for screenshots. The result's `images` list contains ordinary screen image entries before, at and after each of the first four changes. Overlapping frames appear once. Images use native resolution up to 1,048,576 pixels per frame and share the call's limit of 12 inline PNGs.
+- No extra frames run for an image. A change on the last frame has no following image. No completed frames means no summary. Use at most one `changes` request per run. It takes no frame selectors and contributes no stall signal.
+
+---
+
 ## Multi-Frame Syntax
 
 Use `frames` (instead of `frame`) to capture multiple frames in a single snapshot entry.
 Applies to: `screen_image`, `screen_grid`, `state`.
-Does NOT apply to: `video` (use `start_frame`/`end_frame`).
+Video uses `start_frame` and `end_frame`. Change detection samples all completed frames.
 
 ### Range-string grammar
 
@@ -330,7 +346,7 @@ Every resolved frame index must satisfy:
 
 where `frames` is the `run` tool's `frames` parameter (total frame count).
 
-This applies to all snapshot kinds:
+These bounds apply to snapshots with frame selectors.
 - Single-frame: the `frame` value is checked directly.
 - Multi-frame: every element of the resolved list is checked.
 - Video: `start_frame >= 0`, `end_frame <= frames`, `start_frame < end_frame`.
@@ -344,7 +360,7 @@ aborts before executing.
 
 Per-frame snapshot results appear in chronological frame order. Requests for the
 same frame retain their input order. Deferred `last` and `"end"` snapshots follow per-frame results, sorted by
-frame and then request order. Video results come last in request order.
+frame and then request order. The optional `changes` summary follows. Video results come last in request order.
 Overlapping requests return separate entries.
 
 **Example:** if `snapshots` is:
@@ -402,7 +418,7 @@ The run result reports `until_met` and the reached `frame_count`:
 
 ## Scheduled input
 
-Each entry in `inputs` has a zero-based `frame`. Events beyond the budget produce a warning in `log`. Use key, mouse button or gamepad button constants for `buttons` and gamepad axis constants for `axes`. A supplied `buttons` list or `axes` map replaces the previous set. An empty list or map releases it. Mouse positions persist. The following event delivers text, scroll deltas (horizontal, vertical), and a file list for frame 2 only.
+Each entry in `inputs` has a zero-based `frame`. Check `log` for events beyond the budget and for scheduled inputs still pending when a run ends early. An input can be applied even if the frame is interrupted before drawing finishes. Use key, mouse button or gamepad button constants for `buttons` and gamepad axis constants for `axes`. A supplied `buttons` list or `axes` map replaces the previous set. An empty list or map releases it. Newly pressed keys appear in `pyxel.input_keys` in the order given in `buttons`. Repeated entries count once and held keys do not fire again. Mouse positions persist. The following event delivers text, scroll deltas (horizontal, vertical), and a file list for frame 2 only.
 
 ```json
 {"frame": 2, "input_text": "こんにちは", "mouse_wheel": [0, -1], "dropped_files": ["level.tmx"]}

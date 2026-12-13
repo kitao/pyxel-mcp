@@ -78,7 +78,7 @@ Pass a local file path as `script`. The four asset readers also accept a `.pyxre
 |---|---|
 | `lookup_api` | Installed Pyxel and Cube declarations, overloads, class members and available documentation. Use a name such as `Image.set` or `cube.Vec3.lerp`, `cube` for Cube's classes, or part of a name. Exact names also list same-named APIs, such as `Image.blt` for `blt`. |
 | `validate` | Syntax errors and recognizable Pyxel code patterns, without executing. |
-| `run` | Scheduled input, logs, line traces and snapshots of state, screens, pixel grids or video from `run()`, `show()` or a manual `flip()` loop. |
+| `run` | Scheduled input, logs, line traces, state changes and snapshots of state, screens, pixel grids or video from `run()`, `show()` or a manual `flip()` loop. |
 | `pyxel_info` | Installed versions, default clock, frame stepping support, Pyxel and Cube type stub paths, bundled examples and resource URIs. |
 | `read_palette` | Palette colors and image-bank indices in use. |
 | `read_image` | Image-bank pixels and an optional PNG render. |
@@ -143,6 +143,16 @@ With the example in Pyxel 3.0.6, this returns frames 54, 55, and 56. The player'
 Use `last` (1–12) for a short history of completed frames. It reads stored state without evaluating properties. Use `frame: "end"` to read a property once on normal completion. State paths start on the bound update object. Use `__main__.` for script globals. Check `until_unresolved_frames` and `log` if an expected condition never fired.
 
 Button and axis sets persist until replaced. Mouse wheel deltas, input text, and dropped files apply on the scheduled frame only. Use distinct absolute output paths for artifacts you name.
+
+### Did the score change and reset?
+
+For a game with a `score` field, play a round and retry in one run. Include this entry in `snapshots`.
+
+```json
+{"kind":"changes","on":["score"],"inline":true}
+```
+
+Compare `before` and `values` in each event. The summary counts all observed transitions between consecutive completed frames, lists the first 12 and includes pictures around the first four. Check `unavailable_frames` for gaps. Omit `inline` to collect values alone. For a full clip, set `fps` to `"game"` on a video snapshot to match the game's speed.
 
 ### What happened before the reset?
 

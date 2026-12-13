@@ -131,7 +131,9 @@ class VideoSnapshotRequest(_InputModel):
     kind: Literal["video"]
     start_frame: NonNegativeInt
     end_frame: PositiveInt
-    fps: PositiveInt = 30
+    fps: PositiveInt | Literal["game"] = Field(
+        default=30, description="Playback FPS. Use 'game' to match pyxel.init."
+    )
     output: NonEmptyStr
     scale: PositiveInt = 1
 
@@ -142,10 +144,56 @@ class VideoSnapshotRequest(_InputModel):
         return self
 
 
+def _check_stored_paths(paths: list[str]) -> None:
+    for path in paths:
+        for part in path.split("."):
+            name, bracket, index = part.partition("[")
+            if not name.isidentifier() or (
+                bracket and not (index.endswith("]") and index[:-1].isdecimal())
+            ):
+                raise ValueError(
+                    "use names, dots and non-negative indices, e.g. items[0].x"
+                )
+
+
+StoredPath = Annotated[str, Field(min_length=1, max_length=160)]
+
+
+class ChangesSnapshotRequest(_InputModel):
+    kind: Literal["changes"]
+    on: list[StoredPath] = Field(
+        min_length=1,
+        max_length=12,
+        description="Stored scalar paths to compare on consecutive completed frames, e.g. score or __main__.scene.",
+    )
+    attrs: list[StoredPath] = Field(
+        default_factory=list,
+        max_length=12,
+        description="Extra stored scalars to record without triggering a change.",
+    )
+    inline: bool = Field(
+        default=False,
+        strict=True,
+        description="Include the frames before, at and after the first four changes.",
+    )
+    output_pattern: NonEmptyStr | None = Field(
+        default=None,
+        description="Optional absolute PNG path with {frame} to save change images.",
+    )
+
+    @model_validator(mode="after")
+    def _check_request(self):
+        _check_stored_paths(self.on + self.attrs)
+        if self.output_pattern is not None and not self.output_pattern.endswith(".png"):
+            raise ValueError("changes output_pattern must end with .png")
+        return self
+
+
 SnapshotRequest = Annotated[
     StateSnapshotRequest
     | ScreenGridSnapshotRequest
     | ScreenImageSnapshotRequest
+    | ChangesSnapshotRequest
     | VideoSnapshotRequest,
     Field(discriminator="kind"),
 ]
@@ -155,7 +203,7 @@ class TracePoint(_InputModel):
     line: PositiveInt = Field(
         description="One-based executable line in the main script."
     )
-    attrs: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(
+    attrs: list[StoredPath] = Field(
         default_factory=list,
         max_length=12,
         description=(
@@ -178,15 +226,7 @@ class TracePoint(_InputModel):
 
     @model_validator(mode="after")
     def _check_paths(self):
-        for path in self.attrs:
-            for part in path.split("."):
-                name, bracket, index = part.partition("[")
-                if not name.isidentifier() or (
-                    bracket and not (index.endswith("]") and index[:-1].isdecimal())
-                ):
-                    raise ValueError(
-                        "trace attrs use names, dots and non-negative indices, e.g. self.items[0].x"
-                    )
+        _check_stored_paths(self.attrs)
         return self
 
 
@@ -214,7 +254,9 @@ class RunRequest(_InputModel):
     trace: TracePoints = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _unique_lines(self):
+    def _check_observations(self):
+        if sum(s.kind == "changes" for s in self.snapshots) > 1:
+            raise ValueError("combine watched paths in one changes snapshot")
         if len({point.line for point in self.trace}) != len(self.trace):
             raise ValueError("combine trace attrs for the same line into one entry")
         return self
@@ -283,10 +325,38 @@ class VideoSnapshotResult(_ResultModel):
     warnings: list[str]
 
 
+Scalar = bool | int | float | str | None
+
+
+class ChangeSample(_ResultModel):
+    frame: int
+    values: dict[str, Scalar]
+
+
+class ChangeEvent(ChangeSample):
+    before: dict[str, Scalar] = Field(
+        description="Previous values of just the paths that changed."
+    )
+
+
+class ChangesSnapshotResult(_ResultModel):
+    kind: Literal["changes"]
+    on: list[str]
+    first: ChangeSample
+    last: ChangeSample
+    count: int
+    events: list[ChangeEvent]
+    omitted: int
+    unavailable_frames: dict[str, int]
+    images: list[ScreenImageSnapshotResult]
+    warnings: list[str]
+
+
 SnapshotResult = Annotated[
     StateSnapshotResult
     | ScreenGridSnapshotResult
     | ScreenImageSnapshotResult
+    | ChangesSnapshotResult
     | VideoSnapshotResult,
     Field(discriminator="kind"),
 ]
@@ -297,7 +367,7 @@ class TraceEvent(_ResultModel):
     frame: int
     completed: bool = Field(description="Whether this frame reached presentation.")
     function: str
-    values: dict[str, bool | int | float | str | None]
+    values: dict[str, Scalar]
     unavailable: dict[str, str]
 
 

@@ -1,5 +1,12 @@
 # Change Log
 
+## 1.8.0
+
+- Track changes to stored values such as scores and lives throughout a run with `changes`. Report missing readings and optionally capture the frames before, at and after the first four changes.
+- Preserve the order of simultaneous presses in `pyxel.input_keys` and report scheduled input left pending when a run ends early.
+- Set video playback to the game's FPS with `"fps": "game"`. Warn when the chosen playback rate differs from the game.
+- Clarify when drawing without `pyxel.cls()` can leave pixels from a previous frame.
+
 ## 1.7.0
 
 - Inspect selected locals and globals just before a script line runs with `run.trace`. Count hits and optionally stop after drawing the first frame that reaches the line.

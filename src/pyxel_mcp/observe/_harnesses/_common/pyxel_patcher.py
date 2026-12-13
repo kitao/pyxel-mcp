@@ -57,6 +57,7 @@ class PreLoopState:
     run_called: bool = False
     advance_headless_frame: Callable[[], None] | None = None
     clock: FrameClock | None = None
+    game_fps: int = 30
     realtime_fps: int | None = None
     quit_requested: bool = False
     stop_call: str = STOP_CALLS[0]  # which call requested the stop
@@ -191,7 +192,7 @@ def headless_pyxel(
         mode = frame_clock(state.advance_headless_frame, realtime=realtime)
         use_realtime = on_flip is not None and mode == "realtime"
         fps = init_args.arguments.get("fps")
-        if use_realtime and fps is not None:
+        if on_flip is not None and fps is not None:
             # Share one conversion with native init, including integer-like objects.
             fps = init_args.arguments["fps"] = operator.index(fps)
         set_clock = on_flip is not None and clock != previous_step
@@ -207,8 +208,10 @@ def headless_pyxel(
                     os.environ[step_env] = previous_step
             os.chdir(caller_dir)
         state.clock = mode
+        if on_flip is not None and fps is not None:
+            state.game_fps = fps
         if use_realtime:
-            state.realtime_fps = 30 if fps is None else fps
+            state.realtime_fps = state.game_fps
         if random_seed is not None:
             pyxel.rseed(random_seed)
 

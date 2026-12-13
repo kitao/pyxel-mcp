@@ -16,9 +16,11 @@ Each run starts a fresh process. Pass a local file path in `script` and absolute
 
 Frames start at 0. Scheduled button sets, axis maps and mouse positions persist until replaced. Text input, wheel deltas and dropped files apply for one frame. Use `random_seed` to repeat Python and Pyxel random sequences. Use `until` to stop at an event. Pair `{"kind":"state","last":3,"attrs":["score"]}` with `{"kind":"screen_image","last":3,"inline":true}` for the lead-up and the matching frame. History reads stored values only. Check `until_met` and `until_unresolved_frames` to distinguish a match, a miss and missing names. State paths and conditions start from the bound update object's attributes or the script's globals. Use `__main__.player.x` to reach script globals explicitly, including from class-based games. Cube attributes can be read by component, for example `scene.camera.transform.pos.x`.
 
+To follow a score through several awards and a retry, use `{"kind":"changes","on":["score"],"inline":true}`. Check `events`, `unavailable_frames`, `omitted` and `images`. Omit `inline` for values alone. The first frame sets the baseline.
+
 For values that change before drawing, pass `trace` to `run`, for example `[{"line":42,"attrs":["self.score","enemy.x"],"stop":true}]`. Select an executable line in the main script, counting from 1. Trace paths start with local or global names as written in the code. Each event records selected scalars before that line runs. With `stop`, the game finishes the matching frame. Check `hits`, `events` and each event's `completed` flag.
 
-The game's FPS is preserved. With a `realtime` clock, allow at least the duration of the game plus startup time in `timeout`. Use `realtime: true` for scripts waiting for audio between frames.
+The game's FPS is preserved. For a video at that speed, set `fps: "game"` (the playback default is 30). With a `realtime` clock, allow at least the duration of the game plus startup time in `timeout`. Use `realtime: true` for scripts waiting for audio between frames.
 
 A script's `pyxel.quit()` or `pyxel.reset()` ends the run and preserves completed frames; a reset is not replayed. With manual loops each `flip()` completes a frame. On timeout, inspect the completed frames, `"end"` snapshots and traceback when available. A forced subprocess termination returns no observations. Cleanup errors are reported with the observations already taken. Use `inline: true` for PNG previews or rendered WAV audio. The result also gives a local path.
 

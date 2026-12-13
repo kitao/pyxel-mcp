@@ -30,7 +30,7 @@ class InputScheduler:
             event.model_dump(exclude_none=True)
             for event in sorted(parsed, key=lambda event: event.frame)
         ]
-        self._held_buttons: set[str] = set()
+        self._held_buttons: tuple[str, ...] = ()
         # Buttons held during the previous apply_to_pyxel() call. Pyxel fires
         # btnp when set_btn(True) lands on a fresh post-flip slate, so only new
         # presses may call it; continued holds skip the call and releases call
@@ -75,7 +75,7 @@ class InputScheduler:
             if ev["frame"] == frame:
                 self._current_event = ev
             if "buttons" in ev and ev["buttons"] is not None:
-                self._held_buttons = set(ev["buttons"])
+                self._held_buttons = tuple(dict.fromkeys(ev["buttons"]))
             if "axes" in ev and ev["axes"] is not None:
                 self._held_axes = dict(ev["axes"])
             if "mouse_pos" in ev and ev["mouse_pos"] is not None:
@@ -108,11 +108,12 @@ class InputScheduler:
         import pyxel
 
         prev = self._prev_held_buttons
-        curr = self._held_buttons
+        curr = set(self._held_buttons)
 
-        # New press edges: call set_btn(True) to trigger btnp
-        for name in curr - prev:
-            pyxel.set_btn(getattr(pyxel, name), True)
+        # Pyxel appends new keyboard presses to input_keys in call order.
+        for name in self._held_buttons:
+            if name not in prev:
+                pyxel.set_btn(getattr(pyxel, name), True)
 
         # Released keys: call set_btn(False) to clear btn and trigger btnr
         for name in prev - curr:
@@ -120,7 +121,7 @@ class InputScheduler:
 
         # Continuously held keys: no set_btn call; Pyxel retains btn=True, btnp=False
 
-        self._prev_held_buttons = set(curr)
+        self._prev_held_buttons = curr
 
         # An explicit axes map replaces the held map. Pyxel retains axis
         # values across flip(), so omitted axes must be returned to neutral.

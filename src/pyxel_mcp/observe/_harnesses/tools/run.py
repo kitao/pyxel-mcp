@@ -21,6 +21,7 @@ from pyxel_mcp.observe._harnesses._common.artifact_path import (
     OutputFiles,
     absolute_path_error,
 )
+from pyxel_mcp.observe._harnesses._common.changes import ChangeHistory
 from pyxel_mcp.observe._harnesses._common.deferred_snapshots import DeferredSnapshots
 from pyxel_mcp.observe._harnesses._common.error_capture import (
     ErrorPhase,
@@ -253,9 +254,13 @@ def _validate(payload: dict[str, Any]) -> tuple[Any, ...]:
     raw_snapshots = [snap.model_dump(exclude_none=True) for snap in request.snapshots]
     for i, snap in enumerate(raw_snapshots):
         output_field = (
-            "output_pattern" if "frames" in snap or "last" in snap else "output"
+            "output_pattern"
+            if "frames" in snap or "last" in snap or snap["kind"] == "changes"
+            else "output"
         )
-        if snap["kind"] in ("screen_image", "video"):
+        if snap["kind"] in ("screen_image", "video") or (
+            snap["kind"] == "changes" and (snap["inline"] or "output_pattern" in snap)
+        ):
             error = absolute_path_error(
                 snap.get(output_field), f"snapshots[{i}].{output_field}"
             )
@@ -287,7 +292,7 @@ def _validate(payload: dict[str, Any]) -> tuple[Any, ...]:
             if snap["kind"] == "video":
                 planned.reserve(_video_kind.output_path(Path(snap["output"])))
             elif "output_pattern" in snap:
-                # Only last-N requests still have an unresolved pattern.
+                # History and change images depend on the actual run.
                 patterns.reserve(Path(snap["output_pattern"]))
             elif snap["kind"] == "screen_image":
                 planned.reserve(Path(snap["output"]))
@@ -397,8 +402,11 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
 
     by_frame = defaultdict(list)
     deferred_requests = []
+    changes = None
     for snap in single_frame_snaps:
-        if "last" in snap or snap.get("frame") == "end":
+        if snap["kind"] == "changes":
+            changes = ChangeHistory(snap)
+        elif "last" in snap or snap.get("frame") == "end":
             deferred_requests.append(snap)
         else:
             by_frame[snap["frame"]].append(snap)
@@ -450,7 +458,10 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         active_videos = [
             v for v in video_accumulators if v.start_frame <= f < v.end_frame
         ]
-        if active_videos:
+        capture_change = changes is not None and changes.needs_image(
+            pyxel.width, pyxel.height
+        )
+        if active_videos or capture_change:
             try:
                 img = _si_kind.current_screen()
                 for accum in active_videos:
@@ -460,7 +471,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 errors.append(
                     make_error(
                         ErrorPhase.ARTIFACT,
-                        f"video frame capture failed: {e}",
+                        f"screen capture failed: {e}",
                         frame=f,
                         capture_traceback=True,
                     )
@@ -470,13 +481,18 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
 
         # A later callback may change state or pixels before it exits.
         current = deferred.capture(f, state.app_instance, imported_module, img)
-        if current:
+        sample = (
+            changes.read(f, state.app_instance, imported_module) if changes else None
+        )
+        if current or sample:
             # A timeout must not advance only some queues or leave frame_count
             # behind them. All reads of game data happen with the alarm armed.
             alarm.disarm()
             deferred.commit(current)
+            if changes and sample:
+                changes.commit(sample, img if capture_change else None)
         frame_count += 1
-        if current:
+        if current or sample:
             alarm.arm()
 
         # Single-frame snapshot dispatch
@@ -885,6 +901,29 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 errors.append(make_error(ErrorPhase.SCRIPT_IMPORT, str(exc)))
                 exit_status = "crashed"
 
+        if changes and changes.last is not None:
+            summary = changes.result()
+            snapshot_results.append(summary)
+            for frame, image in changes.images.items():
+                output = _substitute_output_pattern(changes.pattern, frame)
+                snap = {"frame": frame, "output": output, "inline": changes.inline}
+                try:
+                    summary["images"].append(
+                        outputs.write(Path(output), _si_kind.capture, snap, image=image)
+                    )
+                except Exception as exc:
+                    errors.append(
+                        make_error(
+                            ErrorPhase.ARTIFACT,
+                            f"change image failed: {exc}",
+                            path=output,
+                            frame=frame,
+                            capture_traceback=True,
+                        )
+                    )
+                    exit_status = "crashed"
+                    break
+
         # Post-loop: encode all video accumulators (partial videos are useful for debugging)
         for accum in video_accumulators:
             if not accum.frames:
@@ -896,6 +935,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 )
                 continue
             try:
+                accum.match_fps(state.game_fps)
                 snapshot_results.append(outputs.write(accum.output, accum.encode))
             except Exception as e:
                 accum.close()
@@ -909,6 +949,18 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                     )
                 )
                 exit_status = "crashed"
+
+        pending = [
+            e["frame"]
+            for e in scheduler.events
+            if (prepared_frame is None or e["frame"] > prepared_frame)
+            and e["frame"] < request.frames
+        ]
+        if pending:
+            log_buf.write(
+                f"[pyxel-mcp] run ended before {len(pending)} scheduled input event(s) "
+                f"could be applied, starting at frame {pending[0]}.\n"
+            )
 
     # redirect_stdout/stderr context is now closed — real stdout is restored
     log_text = log_buf.getvalue()
