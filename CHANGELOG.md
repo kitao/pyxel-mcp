@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.8.1
+
+- Apply `random_seed` to `pyxel.noise` as well as Python and Pyxel random numbers. A game can still set its own noise seed.
+- Reject `random_seed` values outside 0–4294967295 before starting the game and report the accepted range in the tool schema.
+
 ## 1.8.0
 
 - Track changes to stored values such as scores and lives throughout a run with `changes`. Report missing readings and optionally capture the frames before, at and after the first four changes.

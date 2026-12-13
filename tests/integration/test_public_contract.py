@@ -38,7 +38,8 @@ async def test_input_schema_exposes_numeric_boundaries():
     run_properties = run_schema["properties"]
 
     assert run_properties["frames"]["exclusiveMinimum"] == 0
-    assert run_properties["random_seed"]["anyOf"][0]["minimum"] == 0
+    seed = run_properties["random_seed"]["anyOf"][0]
+    assert seed["minimum"] == 0 and seed["maximum"] == 2**32 - 1
     assert run_properties["timeout"]["exclusiveMinimum"] == 0
 
     axes = run_schema["$defs"]["InputEvent"]["properties"]["axes"]

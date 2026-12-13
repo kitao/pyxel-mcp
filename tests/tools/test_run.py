@@ -124,6 +124,55 @@ def test_random_seed_controls_rngs_during_app_initialization():
     assert first == second
 
 
+def test_noise_seed_before_and_after_init_and_game_override(tmp_path):
+    import pyxel
+
+    game = tmp_path / "noise.py"
+    source = (
+        "import pyxel\n"
+        "early = pyxel.noise(0.25, 0.5, 0.75)\n"
+        "pyxel.init(8, 8)\n"
+        "late = pyxel.noise(0.25, 0.5, 0.75)\n"
+        "pyxel.show()\n"
+    )
+    game.write_text(source)
+
+    def read(seed):
+        pyxel.nseed(37)
+        d = run_tool(
+            {
+                "script": str(game),
+                "frames": 1,
+                "random_seed": seed,
+                "snapshots": [
+                    {"kind": "state", "frame": 0, "attrs": ["early", "late"]}
+                ],
+            }
+        )
+        assert d["ok"], d["errors"]
+        return d["snapshots"][0]["values"]
+
+    def expected(seed):
+        pyxel.nseed(seed)
+        value = pyxel.noise(0.25, 0.5, 0.75)
+        return {"early": value, "late": value}
+
+    assert read(None) == expected(37)
+    for seed in [0, 77, 2**32 - 1]:
+        assert read(seed) == expected(seed)
+    game.write_text(source.replace("early =", "pyxel.nseed(88)\nearly ="))
+    assert read(77) == expected(88)
+
+
+def test_random_seed_overflow_rejected_before_running_game(tmp_path):
+    game = tmp_path / "unused.py"
+    game.write_text("raise AssertionError('game should not run')")
+    result = run_tool({"script": str(game), "frames": 1, "random_seed": 2**32})
+    assert result["exit_status"] == "invalid"
+    assert result["errors"][0]["phase"] == "validation"
+    assert "random_seed" in result["errors"][0]["message"]
+
+
 def test_frames_zero_is_validation_error():
     result = run_tool({"script": str(SCRIPTS / "minimal.py"), "frames": 0})
     assert result["exit_status"] == "invalid"

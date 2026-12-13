@@ -9,6 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
+RandomSeed = Annotated[
+    int,
+    Field(
+        strict=True,
+        ge=0,
+        le=2**32 - 1,
+        description="Seed Python random, Pyxel random and Perlin noise before the script runs.",
+    ),
+]
 AxisValue = Annotated[float, Field(ge=-1, le=1)]
 MAX_INLINE_IMAGES = 12
 FrameClock = Literal["step", "realtime"]
@@ -246,7 +255,7 @@ class RunRequest(_InputModel):
     frames: PositiveInt
     inputs: list[InputEvent] = Field(default_factory=list)
     snapshots: list[SnapshotRequest] = Field(default_factory=list)
-    random_seed: NonNegativeInt | None = None
+    random_seed: RandomSeed | None = None
     timeout: PositiveInt = 10
     realtime: bool = False
     stall_window_frames: PositiveInt | None = None

@@ -32,6 +32,7 @@ def test_validate_via_subprocess():
     "fields",
     [
         {"frames": True},
+        {"random_seed": 2**32},
         {"snapshots": [{"kind": "state"}]},
         {"snapshots": [{"kind": "state", "frame": 0, "unknown": 1}]},
         {"inputs": [{"frame": 0, "mouse_pos": [1]}]},
@@ -52,6 +53,34 @@ def test_invalid_requests_are_rejected_before_script_execution(tmp_path, fields)
     assert result["exit_status"] == "invalid"
     assert result["errors"][0]["phase"] == "validation"
     assert not marker.exists()
+
+
+def test_seed_repeats_noise_across_fresh_processes(tmp_path):
+    script = tmp_path / "noise.py"
+    script.write_text(
+        "import pyxel\n"
+        "pyxel.init(8, 8)\n"
+        "def draw():\n"
+        "    for y in range(8):\n"
+        "        for x in range(8):\n"
+        "            pyxel.pset(x, y, 7 if pyxel.noise(x/10, y/10) > 0 else 0)\n"
+        "pyxel.run(lambda: None, draw)\n"
+    )
+
+    def grid(seed):
+        result = _run(
+            "run",
+            {
+                "script": str(script),
+                "frames": 1,
+                "random_seed": seed,
+                "snapshots": [{"kind": "screen_grid", "frame": 0}],
+            },
+        )
+        assert result["ok"] and result["seeded"]
+        return result["snapshots"][0]["grid"]
+
+    assert grid(77) == grid(77) != grid(78)
 
 
 def test_trace_follows_manual_flip_and_excludes_script_cleanup(tmp_path):

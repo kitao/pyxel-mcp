@@ -142,6 +142,8 @@ With the example in Pyxel 3.0.6, this returns frames 54, 55, and 56. The player'
 
 Use `last` (1–12) for a short history of completed frames. It reads stored state without evaluating properties. Use `frame: "end"` to read a property once on normal completion. State paths start on the bound update object. Use `__main__.` for script globals. Check `until_unresolved_frames` and `log` if an expected condition never fired.
 
+Use the same `random_seed` (0–4294967295) to compare replays. It seeds Python’s `random`, Pyxel random numbers and `pyxel.noise`. A game can set its own seeds. Wall time and independent generators can still affect the outcome.
+
 Button and axis sets persist until replaced. Mouse wheel deltas, input text, and dropped files apply on the scheduled frame only. Use distinct absolute output paths for artifacts you name.
 
 ### Did the score change and reset?

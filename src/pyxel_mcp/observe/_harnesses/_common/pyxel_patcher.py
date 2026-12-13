@@ -109,6 +109,9 @@ def headless_pyxel(
 
     if random_seed is not None:
         pyxel.rseed(random_seed)
+        # Noise has its own generator. It survives init, so a game's explicit
+        # nseed before init must still take precedence.
+        pyxel.nseed(random_seed)
 
     def _capture_run(update, draw, *args, **kwargs):
         if state.quit_requested:

@@ -39,6 +39,7 @@ from pyxel_mcp.contracts import (
     PaletteResult,
     PositiveInt,
     PyxelInfoResult,
+    RandomSeed,
     RunResult,
     SnapshotRequest,
     TilemapResult,
@@ -242,7 +243,7 @@ def run(
     frames: PositiveInt,
     inputs: list[InputEvent] | None = None,
     snapshots: list[SnapshotRequest] | None = None,
-    random_seed: NonNegativeInt | None = None,
+    random_seed: RandomSeed | None = None,
     timeout: Annotated[
         PositiveInt,
         Field(
