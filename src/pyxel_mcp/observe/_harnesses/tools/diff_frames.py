@@ -52,16 +52,16 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
     if not Path(b).is_file():
         return _error_result(make_validation_error(f"missing input: {b}", path=b))
 
-    # Open and normalize to RGB
+    # Open and normalize to RGBA so transparency changes are not discarded
     try:
-        img_a = Image.open(a).convert("RGB")
+        img_a = Image.open(a).convert("RGBA")
     except (UnidentifiedImageError, OSError) as e:
         return _error_result(
             make_validation_error(f"cannot decode image: {a}: {e}", path=a)
         )
 
     try:
-        img_b = Image.open(b).convert("RGB")
+        img_b = Image.open(b).convert("RGBA")
     except (UnidentifiedImageError, OSError) as e:
         return _error_result(
             make_validation_error(f"cannot decode image: {b}: {e}", path=b)
@@ -86,7 +86,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     # Pixel diff via numpy
-    arr_a = np.asarray(img_a)  # shape (h, w, 3)
+    arr_a = np.asarray(img_a)  # shape (h, w, 4)
     arr_b = np.asarray(img_b)
     mask = (arr_a != arr_b).any(axis=2)  # 2D bool mask
 
