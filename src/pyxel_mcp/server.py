@@ -51,7 +51,7 @@ from pyxel_mcp.dispatch import dispatch
 _HOMEPAGE = "https://github.com/kitao/pyxel-mcp"
 _INSTRUCTIONS_PATH = Path(__file__).parent / "instructions.md"
 try:
-    _INSTRUCTIONS = _INSTRUCTIONS_PATH.read_text()
+    _INSTRUCTIONS = _INSTRUCTIONS_PATH.read_text(encoding="utf-8")
 except FileNotFoundError:
     _INSTRUCTIONS = "pyxel-mcp instructions are missing from this installation."
 

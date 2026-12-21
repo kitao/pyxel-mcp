@@ -18,7 +18,7 @@ def _register_run_snapshots_schema(mcp) -> None:
         mime_type="text/markdown",
     )
     def _read() -> str:
-        return schema_path.read_text()
+        return schema_path.read_text(encoding="utf-8")
 
 
 def register_resources(mcp) -> None:
