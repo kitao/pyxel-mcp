@@ -129,6 +129,18 @@ def test_native_crash_names_the_signal(tmp_path):
         assert "-15 (SIGTERM)" in result["errors"][0]["message"]
 
 
+def test_direct_output_uses_plain_line_breaks(tmp_path):
+    # Child processes end lines with CRLF on Windows, and progress bars use CR.
+    script = tmp_path / "game.py"
+    script.write_text(
+        f"import os\nos.write(1, b'one\\r\\ntwo\\rthree\\n')\nimport pyxel\n{GAME}"
+    )
+
+    result = structured(run(script=str(script), frames=1))
+
+    assert result["log"] == "one\ntwo\nthree\n"
+
+
 def test_child_process_output_is_shortened_with_a_notice(tmp_path):
     script = tmp_path / "game.py"
     script.write_text(

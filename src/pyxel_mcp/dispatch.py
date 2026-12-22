@@ -99,7 +99,7 @@ class _OutputReader(threading.Thread):
     def finish(self, timeout: float = 0) -> str:
         self.join(timeout)
         self._finished = True
-        return self._log.text()
+        return self._log.text().replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _exit_reason(returncode: int) -> str:
