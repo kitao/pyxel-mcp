@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import re
 import signal
 import sys
@@ -10,13 +9,13 @@ import threading
 import time
 import traceback as _tb
 from collections import defaultdict
-from io import StringIO
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError as ModelValidationError
 
 from pyxel_mcp.contracts import RunRequest
+from pyxel_mcp.observe._harnesses._common import output_log
 from pyxel_mcp.observe._harnesses._common.artifact_path import (
     OutputFiles,
     absolute_path_error,
@@ -47,6 +46,7 @@ from pyxel_mcp.observe._harnesses._common.range_parser import (
     resolve_frames as _resolve_frames,
 )
 from pyxel_mcp.observe._harnesses._common.script_loader import (
+    describe_failure,
     load_script_module,
     resolve_script_path,
 )
@@ -79,15 +79,23 @@ class _DeadlineExceeded(BaseException):
     """The run reached its timeout while script code was executing."""
 
 
+def _interrupting_deadline(exc: BaseException | None) -> _DeadlineExceeded | None:
+    """Find the timeout even if script cleanup replaced it with a quit or an exit."""
+    while exc is not None and not isinstance(exc, _DeadlineExceeded):
+        exc = exc.__context__
+    return exc
+
+
 def _deadline_traceback() -> str | None:
-    """Format where script code was interrupted, without the alarm handler."""
-    exc = sys.exception()
-    if not isinstance(exc, _DeadlineExceeded):
+    """Format where script code was interrupted, without the harness's own frames."""
+    exc = _interrupting_deadline(sys.exception())
+    if exc is None:
         return None
     frames = [
         frame
         for frame in _tb.extract_tb(exc.__traceback__)
         if not (frame.filename == __file__ and frame.name == "_expire")
+        and frame.filename != output_log.__file__
     ]
     return (
         "Traceback (most recent call last):\n"
@@ -100,14 +108,12 @@ class _DeadlineAlarm:
     """Interrupt script code that is still running when the timeout expires.
 
     A hung update, draw, or import would otherwise only end when the server
-    kills the process, losing every observation taken so far. SIGALRM is
-    unavailable on Windows and outside the main thread; frame boundaries are
-    still checked there.
+    kills the process, losing every observation taken so far. Outside the main
+    thread only frame boundaries are checked.
     """
 
     def __init__(self, deadline: float):
         self._armed = False
-        self._previous = None
         self._deadline = deadline
 
     def _expire(self, signum, frame):
@@ -115,23 +121,77 @@ class _DeadlineAlarm:
             raise _DeadlineExceeded
 
     def arm(self) -> None:
-        if not hasattr(signal, "setitimer"):
-            return
         if threading.current_thread() is not threading.main_thread():
             return
-        self._previous = signal.signal(signal.SIGALRM, self._expire)
+        signal.signal(signal.SIGALRM, self._expire)
         self._armed = True
         signal.setitimer(
             signal.ITIMER_REAL, max(self._deadline - time.monotonic(), 0.001)
         )
 
     def disarm(self) -> None:
-        # Clear the flag first so a signal already pending cannot raise.
+        # Clear the flag first so a signal already pending cannot raise. Keep the
+        # handler, since that signal would end the process by default.
         if not self._armed:
             return
         self._armed = False
         signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, self._previous)
+
+
+def _set_async_exception(thread_id: int, exception: type[BaseException] | None) -> None:
+    import ctypes
+
+    ctypes.pythonapi.PyThreadState_SetAsyncExc(
+        ctypes.c_ulong(thread_id), exception and ctypes.py_object(exception)
+    )
+
+
+class _DeadlineWatchdog:
+    """The same interrupt for Windows, which has no SIGALRM.
+
+    A thread raises the exception in the main thread between two bytecodes. It
+    cannot interrupt a blocking native call such as a long time.sleep().
+    """
+
+    def __init__(self, deadline: float):
+        self._armed = False
+        self._deadline = deadline
+        self._main: int | None = None
+        # Held while checking the flag and raising, so that disarm() can
+        # withdraw an exception that has not reached the main thread yet.
+        # Reentrant, because that exception can also arrive inside disarm().
+        self._raising = threading.RLock()
+
+    def _watch(self, thread_id: int) -> None:
+        time.sleep(max(self._deadline - time.monotonic(), 0))
+        while True:
+            with self._raising:
+                if self._armed:
+                    self._armed = False
+                    _set_async_exception(thread_id, _DeadlineExceeded)
+            time.sleep(0.01)
+
+    def arm(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        self._armed = True
+        if self._main is None:
+            self._main = threading.get_ident()
+            threading.Thread(
+                target=self._watch, args=(self._main,), daemon=True
+            ).start()
+
+    def disarm(self) -> None:
+        self._armed = False
+        if self._main is not None:
+            with self._raising:
+                _set_async_exception(self._main, None)
+
+
+def _deadline_alarm(deadline: float) -> _DeadlineAlarm | _DeadlineWatchdog:
+    if hasattr(signal, "setitimer"):
+        return _DeadlineAlarm(deadline)
+    return _DeadlineWatchdog(deadline)
 
 
 def _empty_result(*, exit_status: str = "ok", errors: list | None = None) -> dict:
@@ -369,7 +429,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
     started = time.monotonic()
     deadline = started + request.timeout
     stall_window = request.stall_window_frames
-    alarm = _DeadlineAlarm(deadline)
+    alarm = _deadline_alarm(deadline)
     errors: list[dict] = []
     seeded = False
     frame_count = 0
@@ -412,7 +472,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             by_frame[snap["frame"]].append(snap)
     deferred = DeferredSnapshots(deferred_requests)
     outputs = OutputFiles()
-    log_buf = StringIO()
+    log = output_log.OutputLog()
     stall_active = stall_window is not None and any(
         s["kind"] in ("state", "screen_grid") and s.get("frame") != "end"
         for s in single_frame_snaps
@@ -522,12 +582,8 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                     snapshot_results.append(res)
                     if stall_active:
                         stall_signal.append(_signal(snap, res))
-            except (Exception, QuitRequested) as e:
-                message = (
-                    f"{state.stop_call} interrupted the observation"
-                    if isinstance(e, QuitRequested)
-                    else str(e)
-                )
+            except (Exception, QuitRequested, SystemExit) as e:
+                message = describe_interruption(e, "the observation")
                 errors.append(
                     make_error(
                         ErrorPhase.ARTIFACT,
@@ -545,12 +601,8 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         if until_condition is not None:
             try:
                 met = until_condition.evaluate(until_target, module=imported_module)
-            except (UntilError, QuitRequested) as e:
-                message = (
-                    f"{state.stop_call} interrupted until evaluation"
-                    if isinstance(e, QuitRequested)
-                    else str(e)
-                )
+            except (UntilError, QuitRequested, SystemExit) as e:
+                message = describe_interruption(e, "until evaluation")
                 errors.append(
                     make_error(
                         ErrorPhase.UNTIL,
@@ -561,9 +613,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 exit_status = "crashed"
                 return False
             if until_condition.pending_warning:
-                log_buf.write(
-                    f"[pyxel-mcp] warning: {until_condition.pending_warning}\n"
-                )
+                log.note(f"warning: {until_condition.pending_warning}")
                 until_condition.pending_warning = None
             until_met = met
             if met:
@@ -575,10 +625,10 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         if stall_active:
             if None in stall_signal:
                 if not warned_empty_signal:
-                    log_buf.write(
-                        f"[pyxel-mcp] warning: no usable stall signal at frame {f}. "
+                    log.note(
+                        f"warning: no usable stall signal at frame {f}. "
                         "Check state attrs and screen_grid bounds. Empty observations "
-                        "break the sequence.\n"
+                        "break the sequence."
                     )
                     warned_empty_signal = True
                 stall_signal = []
@@ -601,6 +651,13 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             errors.append(timeout_error(ErrorPhase.GAME_LOOP, frame=frame_count))
             return False
         return True
+
+    def describe_interruption(exc: BaseException, observation: str) -> str:
+        if isinstance(exc, SystemExit):
+            state.request_exit(exc)
+        if isinstance(exc, (QuitRequested, SystemExit)):
+            return f"{state.stop_call} interrupted {observation}"
+        return str(exc)
 
     def timeout_error(phase: ErrorPhase, *, frame: int | None) -> dict:
         frames, timeout = request.frames, request.timeout
@@ -682,12 +739,8 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                     )
                 else:
                     snapshot_results.append(captured)
-            except (Exception, QuitRequested) as exc:
-                message = (
-                    f"{state.stop_call} interrupted the observation"
-                    if isinstance(exc, QuitRequested)
-                    else str(exc)
-                )
+            except (Exception, QuitRequested, SystemExit) as exc:
+                message = describe_interruption(exc, "the observation")
                 errors.append(
                     make_error(
                         ErrorPhase.ARTIFACT,
@@ -766,6 +819,48 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             finish_observation(state, stored_only=True)
             raise ObservationFinished from exc
 
+    def record_stop(exc: QuitRequested | SystemExit | _DeadlineExceeded) -> None:
+        """Report why the script stopped before the observation was complete."""
+        nonlocal exit_status
+        started = bool(frame_count or state.run_called)
+        if _interrupting_deadline(exc):
+            alarm.disarm()
+            exit_status = "timeout"
+            errors.append(
+                timeout_error(
+                    ErrorPhase.GAME_LOOP if started else ErrorPhase.SCRIPT_IMPORT,
+                    frame=frame_count if started else None,
+                )
+            )
+            return
+        if isinstance(exc, QuitRequested):
+            log.note(state.stop_notice(frame_count))
+            return
+
+        failure = state.request_exit(exc)
+        if finished:
+            # The observation is complete. A launcher may turn the internal
+            # stop signal into its own exit status.
+            if failure:
+                log.note(f"{failure} after the observation.")
+            return
+        if started and failure is None:
+            log.note(state.stop_notice(frame_count))
+            return
+        message = failure or "script exited"
+        if not started:
+            message += " before calling pyxel.run, pyxel.show, or pyxel.flip"
+        errors.append(
+            make_error(
+                ErrorPhase.GAME_LOOP if started else ErrorPhase.SCRIPT_IMPORT,
+                message,
+                path=None if started else str(path),
+                frame=frame_count if started else None,
+                capture_traceback=True,
+            )
+        )
+        exit_status = "crashed"
+
     def observe_run(state: PreLoopState) -> None:
         nonlocal exit_status, callback_time
         if finished:
@@ -784,22 +879,16 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 if state.quit_requested:
                     raise QuitRequested
                 complete_presentation(state, explicit_flip=False)
-        except QuitRequested:
-            log_buf.write(f"[pyxel-mcp] {state.stop_notice(frame_count)}\n")
-            finish_observation(state, stored_only=True)
-            return
-        except _DeadlineExceeded:
+        except (QuitRequested, SystemExit, _DeadlineExceeded) as exc:
             # Interrupted mid-frame: only the last completed frame is reliable.
-            alarm.disarm()
-            exit_status = "timeout"
-            errors.append(timeout_error(ErrorPhase.GAME_LOOP, frame=frame_count))
+            record_stop(exc)
             finish_observation(state, stored_only=True)
             return
         except Exception as exc:
             errors.append(
                 make_error(
                     ErrorPhase.GAME_LOOP,
-                    str(exc),
+                    describe_failure(exc),
                     frame=frame_count,
                     capture_traceback=True,
                 )
@@ -820,16 +909,15 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             on_init=lambda: prepare_frame(0),
             realtime=request.realtime,
         ) as state,
-        contextlib.redirect_stdout(log_buf),
-        contextlib.redirect_stderr(log_buf),
+        log.capture(),
     ):
         for warning in pending_warnings:
-            log_buf.write(f"[pyxel-mcp] warning: {warning}\n")
+            log.note(f"warning: {warning}")
         if stall_window is not None and not stall_active:
-            log_buf.write(
-                "[pyxel-mcp] warning: stall_window_frames is set but no "
+            log.note(
+                "warning: stall_window_frames is set but no "
                 "`state` or `screen_grid` snapshot is scheduled; "
-                "stall detection has no signal to compare and is disabled.\n"
+                "stall detection has no signal to compare and is disabled."
             )
         if request.random_seed is not None:
             import random as _random
@@ -838,36 +926,28 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             seeded = True
 
         try:
-            alarm.arm()
-            load_script_module(path, watch=trace.watch if trace else None)
+            try:
+                alarm.arm()
+                load_script_module(path, watch=trace.watch if trace else None)
+            finally:
+                # The deadline can still arrive on entry to disarm(). Handle it
+                # below like any other, not as a failure of the harness.
+                alarm.disarm()
         except TraceError as exc:
             errors.append(make_validation_error(str(exc), path=str(path)))
             exit_status = "invalid"
         except ObservationFinished:
             pass
-        except QuitRequested:
-            # Explicit quit before pyxel.run(), or during enclosing cleanup.
-            log_buf.write(f"[pyxel-mcp] {state.stop_notice(frame_count)}\n")
-        except _DeadlineExceeded:
-            # Import-time code or a manual flip loop was still running.
-            alarm.disarm()
-            exit_status = "timeout"
-            started_frames = frame_count or state.run_called
-            errors.append(
-                timeout_error(
-                    ErrorPhase.GAME_LOOP
-                    if started_frames
-                    else ErrorPhase.SCRIPT_IMPORT,
-                    frame=frame_count if started_frames else None,
-                )
-            )
+        except (QuitRequested, SystemExit, _DeadlineExceeded) as exc:
+            # Import-time code, a manual flip loop or enclosing cleanup ended.
+            record_stop(exc)
         except Exception as exc:
             if state.run_called or finished:
                 phase = ErrorPhase.SCRIPT_EXIT
                 message = f"script cleanup failed: {exc}"
             elif frame_count:
                 phase = ErrorPhase.GAME_LOOP
-                message = str(exc)
+                message = describe_failure(exc)
             elif isinstance(exc, FileNotFoundError) or _is_asset_load_error(
                 _tb.format_exc()
             ):
@@ -875,7 +955,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 message = str(exc)
             else:
                 phase = ErrorPhase.SCRIPT_IMPORT
-                message = str(exc)
+                message = describe_failure(exc)
             errors.append(
                 make_error(
                     phase,
@@ -886,9 +966,6 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             exit_status = "crashed"
-
-        finally:
-            alarm.disarm()
 
         if frame_count and not finished:
             # A finite flip loop returned, or a deadline interrupted the
@@ -928,10 +1005,10 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         for accum in video_accumulators:
             if not accum.frames:
                 accum.close()
-                log_buf.write(
-                    "[pyxel-mcp] warning: video skipped because the run ended "
+                log.note(
+                    "warning: video skipped because the run ended "
                     "before any frames in its capture range were recorded: "
-                    f"{accum.requested_output}\n"
+                    f"{accum.requested_output}"
                 )
                 continue
             try:
@@ -957,13 +1034,10 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
             and e["frame"] < request.frames
         ]
         if pending:
-            log_buf.write(
-                f"[pyxel-mcp] run ended before {len(pending)} scheduled input event(s) "
-                f"could be applied, starting at frame {pending[0]}.\n"
+            log.note(
+                f"run ended before {len(pending)} scheduled input event(s) "
+                f"could be applied, starting at frame {pending[0]}."
             )
-
-    # redirect_stdout/stderr context is now closed — real stdout is restored
-    log_text = log_buf.getvalue()
 
     elapsed = time.monotonic() - started
     return {
@@ -973,7 +1047,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
         "exit_status": exit_status,
         "frame_count": frame_count,
         "elapsed_seconds": elapsed,
-        "log": log_text,
+        "log": log.text(),
         "seeded": seeded,
         "until_met": until_met,
         "until_unresolved_frames": until_condition.unresolved_frames

@@ -1,6 +1,7 @@
 """Tests for run() — dynamic execution driver."""
 
 import random
+import signal
 import sys
 
 import pytest
@@ -33,14 +34,15 @@ def test_timeout_during_callback_shutdown_keeps_completed_observations(
     )
     # Deliver the deadline exactly as the loop starts finalizing. Real timers
     # can land here too, but the timing window is only a few instructions.
-    disarm = driver._DeadlineAlarm.disarm
+    timer = type(driver._deadline_alarm(0))
+    disarm = timer.disarm
 
     def interrupt(alarm):
         if isinstance(sys.exception(), driver.QuitRequested):
             raise driver._DeadlineExceeded
         disarm(alarm)
 
-    monkeypatch.setattr(driver._DeadlineAlarm, "disarm", interrupt)
+    monkeypatch.setattr(timer, "disarm", interrupt)
     result = run_tool(
         {
             "script": str(script),
@@ -53,6 +55,35 @@ def test_timeout_during_callback_shutdown_keeps_completed_observations(
     )
     assert result["exit_status"] == "timeout" and result["frame_count"] == 2
     assert [s["values"]["n"] for s in result["snapshots"]] == [1, 2, 2]
+
+
+@pytest.mark.parametrize("timer", [driver._DeadlineAlarm, driver._DeadlineWatchdog])
+def test_deadline_at_the_very_end_keeps_the_result(tmp_path, monkeypatch, timer):
+    if timer is driver._DeadlineAlarm and not hasattr(signal, "setitimer"):
+        pytest.skip("requires a POSIX timer")
+    script = tmp_path / "loop.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\n"
+        "for n in range(3):\n    pyxel.cls(n)\n    pyxel.flip()\n"
+    )
+    disarm = timer.disarm
+    fired = []
+
+    def interrupt(alarm):
+        # The script has returned. Its deadline arrives before the timer stops.
+        if not fired:
+            fired.append(True)
+            raise driver._DeadlineExceeded
+        disarm(alarm)
+
+    monkeypatch.setattr(timer, "disarm", interrupt)
+    monkeypatch.setattr(driver, "_deadline_alarm", timer)
+
+    result = run_tool({"script": str(script), "frames": 10})
+
+    assert fired
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 3
 
 
 def test_random_seed_seeds():

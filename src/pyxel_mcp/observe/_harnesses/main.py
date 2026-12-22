@@ -40,11 +40,16 @@ def main(argv: list[str] | None = None) -> int:
         argv = argv[:1]
 
     def emit(result: dict) -> None:
-        text = json.dumps(result)
         if result_path is None:
-            print(text)
-        else:
-            result_path.write_text(text, encoding="utf-8")
+            print(json.dumps(result))
+            return
+        # Python keeps undecodable file names as lone surrogates, which an MCP
+        # reply cannot carry. Replace them here instead of losing the reply.
+        text = json.dumps(result, ensure_ascii=False)
+        partial = result_path.with_suffix(".partial")
+        partial.write_text(text, encoding="utf-8", errors="replace")
+        # The parent takes the file's appearance as the end of the tool.
+        partial.replace(result_path)
 
     if len(argv) != 1:
         msg = f"expected exactly one subcommand argument, got {len(argv)}: {argv}"

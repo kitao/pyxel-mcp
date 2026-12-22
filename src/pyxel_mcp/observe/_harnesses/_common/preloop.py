@@ -10,6 +10,7 @@ from pyxel_mcp.observe._harnesses._common.error_capture import (
     make_error,
     make_validation_error,
 )
+from pyxel_mcp.observe._harnesses._common.output_log import OutputLog
 from pyxel_mcp.observe._harnesses._common.pyxel_patcher import (
     ObservationFinished,
     PreLoopState,
@@ -18,6 +19,7 @@ from pyxel_mcp.observe._harnesses._common.pyxel_patcher import (
     headless_pyxel,
 )
 from pyxel_mcp.observe._harnesses._common.script_loader import (
+    describe_failure,
     load_script_module,
     resolve_script_path,
 )
@@ -91,7 +93,8 @@ def run_to_preloop(
         assert result is not None
         return result
 
-    with headless_pyxel(on_run=on_run) as state:
+    # Asset readers return no log, but a print loop must not fill the disk.
+    with headless_pyxel(on_run=on_run) as state, OutputLog().capture():
         try:
             load_script_module(path)
             state.require_run_called()
@@ -109,6 +112,19 @@ def run_to_preloop(
                         )
                     )
                 ) from None
+        except SystemExit as exc:
+            if result is None:
+                failure = state.request_exit(exc) or "script exited"
+                raise PreloopFailed(
+                    empty_factory(
+                        make_error(
+                            ErrorPhase.SCRIPT_IMPORT,
+                            f"{failure} before the pyxel.run checkpoint",
+                            path=str(path),
+                            capture_traceback=True,
+                        )
+                    )
+                ) from exc
         except RunNotCalledError as e:
             raise PreloopFailed(
                 empty_factory(make_error(ErrorPhase.SCRIPT_IMPORT, str(e)))
@@ -119,7 +135,11 @@ def run_to_preloop(
                 if result is not None
                 else ErrorPhase.SCRIPT_IMPORT
             )
-            message = f"script cleanup failed: {e}" if result is not None else str(e)
+            message = (
+                f"script cleanup failed: {e}"
+                if result is not None
+                else describe_failure(e)
+            )
             raise PreloopFailed(
                 empty_factory(
                     make_error(phase, message, path=str(path), capture_traceback=True)

@@ -430,9 +430,9 @@ Each entry in `inputs` has a zero-based `frame`. Check `log` for events beyond t
 
 Static screens shown with `pyxel.show()` use the same frame budget. In a manual loop, each `pyxel.flip()` completes a frame, including the first drawing before the first flip. Inputs are available before drawing. A finite loop can end before the budget. If it quits or returns between flips, end snapshots use the last presented frame.
 
-Engines with headless frame stepping count a `pyxel.flip()` inside an update or draw callback as a separate presentation. Before the call returns, the next frame's input is available. On older engines this combination returns `exit_status: "invalid"` with the previously completed frames.
+A `pyxel.flip()` inside an update or draw callback counts as a separate presentation. Before the call returns, the next frame's input is available.
 
-Read `pyxel_info.headless_frame_stepping` for engine support and `pyxel_info.default_clock` for the server default. A run reports the actual `clock` (`step` or `realtime`), or `null` if unavailable. The default on supporting engines advances audio with frames. Set `realtime: true` if the script relies on wall-clock timers or waits for a sound to finish before presenting another frame. Older engines always use real time. A video snapshot's `fps` controls playback of the encoded file.
+Read `pyxel_info.headless_frame_stepping` for engine support and `pyxel_info.default_clock` for the server default. A run reports the actual `clock` (`step` or `realtime`), or `null` if unavailable. With `step`, audio advances with frames. Set `realtime: true` if the script relies on wall-clock timers or waits for a sound to finish before presenting another frame. A video snapshot's `fps` controls playback of the encoded file.
 
 `run` drives callbacks synchronously inside the script's first `pyxel.run()`
 call. Enclosing `with` blocks and function-local resources stay active during
@@ -451,14 +451,30 @@ before the first completed frame returns zero frames and no snapshots, and
 `until_met` stays `null` if the condition was never evaluated. Snapshots and
 video from completed frames are retained.
 
+`sys.exit()` with no status or `0` stops the run like `pyxel.quit()`. Another
+status or a message gives `exit_status: "crashed"` with the exit reason in
+`errors`, keeping the frames completed before it. Exiting before
+`pyxel.run()`, `show()` or `flip()` is a `script_import` error. A script that
+exits while a timeout unwinds it is still reported as `timeout`.
+
 `timeout` limits script execution. If it expires between frames, or while
 `update`, `draw`, import-time code, or a manual loop is still running, the run
 stops with `exit_status: "timeout"` and `ok: false`. Completed frames, their
 snapshots, `"end"` snapshots, and partial videos are kept. The error's
 `traceback` shows where script code was interrupted, which locates an infinite
-loop. On platforms without `SIGALRM` (Windows), only frame boundaries are
-checked. If the parent must terminate an unresponsive subprocess, the timeout
-result has no observations or script traceback.
+loop. Code blocked in a native call may not be interruptible, notably a long
+`time.sleep()` on Windows. If the parent must terminate an unresponsive
+subprocess, the timeout result has no observations or script traceback.
+
+`log` holds what the script prints to stdout and stderr, along with notices
+starting with `[pyxel-mcp]`. Long output keeps the first and last 32 KB and
+states how many bytes were omitted between them. Output written directly by
+native code or child processes comes last, with the same limit for stderr and
+stdout.
+
+Threads and exit handlers still running after the observation get about one
+second to finish. Processes started by the script do not delay the result, and
+their inherited output pipes close once it returns.
 
 Pyxel's own screen recording buffer is disabled during observation, so a
 script's `pyxel.screencast()` writes nothing; use a `video` snapshot instead.

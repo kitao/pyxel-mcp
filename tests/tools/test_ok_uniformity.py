@@ -124,12 +124,12 @@ def test_read_audio_ok_true(tmp_path):
     assert result["ok"] is True
 
 
-def test_read_audio_ok_false_on_missing_target():
+def test_read_audio_ok_false_on_missing_target(tmp_path):
     result = read_audio_run(
         {
             "script": str(SCRIPTS / "sound_demo.py"),
             "target": {},
-            "output_path": "/tmp/x.wav",
+            "output_path": str(tmp_path / "x.wav"),
         }
     )
     assert result["ok"] is False

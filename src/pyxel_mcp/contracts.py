@@ -392,15 +392,22 @@ class RunResult(ObservationResult):
     exit_status: Literal["ok", "crashed", "timeout", "stalled", "invalid"] = Field(
         description=(
             "ok includes reaching the frame budget, matching until, or an explicit "
-            "pyxel.quit() or pyxel.reset(). a timeout handled in the harness keeps the frames completed "
-            "before the limit. Cleanup failures are reported as crashed."
+            "pyxel.quit(), pyxel.reset() or sys.exit(). A timeout handled in the harness "
+            "keeps the frames completed before the limit. Cleanup failures and a non-zero "
+            "sys.exit() are reported as crashed."
         )
     )
     frame_count: int = Field(
         description="Number of completed frames, counting callback draws and explicit pyxel.flip() presentations."
     )
     elapsed_seconds: float
-    log: str
+    log: str = Field(
+        description=(
+            "Output printed by the script and [pyxel-mcp] notices, then output written "
+            "directly by native code or child processes. Each part keeps its first and "
+            "last 32 KB."
+        )
+    )
     seeded: bool
     clock: FrameClock | None = Field(
         default=None,

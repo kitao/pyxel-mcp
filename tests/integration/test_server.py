@@ -76,7 +76,7 @@ def test_dispatch_nonzero_exit_keeps_run_shape(monkeypatch):
             args=["pyxel-mcp"], returncode=2, stdout="", stderr="boom"
         )
 
-    monkeypatch.setattr(subprocess, "run", _nonzero)
+    monkeypatch.setattr("pyxel_mcp.dispatch._execute", _nonzero)
     result = dispatch("run", {"script": "main.py", "frames": 1}, timeout=1)
 
     assert result["ok"] is False
@@ -95,7 +95,7 @@ def test_dispatch_invalid_json_keeps_run_shape(monkeypatch):
             stderr="",
         )
 
-    monkeypatch.setattr(subprocess, "run", _invalid)
+    monkeypatch.setattr("pyxel_mcp.dispatch._execute", _invalid)
     result = dispatch("run", {"script": "main.py", "frames": 1}, timeout=1)
 
     assert result["ok"] is False
@@ -121,7 +121,7 @@ def test_dispatch_partial_run_fallback_is_normalized(monkeypatch):
             args=["pyxel-mcp"], returncode=0, stdout=json.dumps(payload), stderr=""
         )
 
-    monkeypatch.setattr(subprocess, "run", _partial)
+    monkeypatch.setattr("pyxel_mcp.dispatch._execute", _partial)
     result = dispatch("run", {"script": "main.py", "frames": 1}, timeout=1)
 
     RunResult.model_validate(result)
@@ -161,7 +161,7 @@ def test_dispatch_rejects_non_object_json(monkeypatch):
             args=["pyxel-mcp"], returncode=0, stdout="[1]", stderr=""
         )
 
-    monkeypatch.setattr(subprocess, "run", _non_object)
+    monkeypatch.setattr("pyxel_mcp.dispatch._execute", _non_object)
     result = dispatch("validate", {"script": "main.py"}, timeout=1)
 
     assert result["ok"] is False
@@ -172,7 +172,7 @@ def test_dispatch_timeout_is_uniform_for_non_run_tools(monkeypatch):
     def _timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd=["pyxel-mcp"], timeout=1)
 
-    monkeypatch.setattr(subprocess, "run", _timeout)
+    monkeypatch.setattr("pyxel_mcp.dispatch._execute", _timeout)
     result = dispatch("validate", {"script": "main.py"}, timeout=1)
 
     assert result["ok"] is False

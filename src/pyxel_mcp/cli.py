@@ -19,15 +19,16 @@ _INSTALL_SNIPPET = textwrap.dedent("""\
       "mcpServers": {
         "pyxel": {
           "command": "uvx",
-          "args": ["pyxel-mcp"]
+          "args": ["--from", "pyxel-mcp>=1.8.2", "pyxel-mcp"]
         }
       }
     }""")
 
+_SERVER_COMMAND = 'uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp'
 _CLIENT_COMMANDS = [
-    ("Claude Code", "claude mcp add --scope user pyxel -- uvx pyxel-mcp"),
-    ("Codex CLI", "codex mcp add pyxel -- uvx pyxel-mcp"),
-    ("Gemini CLI", "gemini mcp add pyxel uvx pyxel-mcp"),
+    ("Claude Code", f"claude mcp add --scope user pyxel -- {_SERVER_COMMAND}"),
+    ("Codex CLI", f"codex mcp add pyxel -- {_SERVER_COMMAND}"),
+    ("Gemini CLI", f"gemini mcp add pyxel {_SERVER_COMMAND}"),
 ]
 
 _CLIENT_FILES = [
@@ -65,7 +66,7 @@ def _print_install_guide() -> int:
     print("2. Restart the client to load the server.")
     print()
     print("3. Verify it loaded - ask your client:")
-    print('       "Use pyxel_info to report the installed Pyxel version."')
+    print('       "Use pyxel_info to report the Pyxel version and default clock."')
     return 0
 
 

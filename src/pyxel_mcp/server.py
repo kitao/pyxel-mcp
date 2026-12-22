@@ -18,6 +18,7 @@ from mcp.types import (
     AudioContent,
     CallToolResult,
     ContentBlock,
+    Icon,
     ImageContent,
     TextContent,
     ToolAnnotations,
@@ -49,9 +50,14 @@ from pyxel_mcp.contracts import (
 from pyxel_mcp.dispatch import dispatch
 
 _HOMEPAGE = "https://github.com/kitao/pyxel-mcp"
+_ICON = Icon(
+    src="https://raw.githubusercontent.com/kitao/pyxel-mcp/main/docs/icon.png",
+    mime_type="image/png",
+    sizes=["512x512"],
+)
 _INSTRUCTIONS_PATH = Path(__file__).parent / "instructions.md"
 try:
-    _INSTRUCTIONS = _INSTRUCTIONS_PATH.read_text()
+    _INSTRUCTIONS = _INSTRUCTIONS_PATH.read_text(encoding="utf-8")
 except FileNotFoundError:
     _INSTRUCTIONS = "pyxel-mcp instructions are missing from this installation."
 
@@ -70,6 +76,7 @@ mcp = MCPServer(
     title="Pyxel MCP",
     instructions=_INSTRUCTIONS,
     website_url=_HOMEPAGE,
+    icons=[_ICON],
     version=_package_version(),
 )
 register_resources(mcp)
@@ -438,7 +445,7 @@ def read_audio(
 
 
 @mcp.tool(
-    description="Compare two PNG frames pixel by pixel and return their changed region and ratio.",
+    description="Compare two PNG frames pixel by pixel, including transparency, and return their changed region and ratio.",
     annotations=_annotations("Diff two frames", pure=True),
     structured_output=True,
 )

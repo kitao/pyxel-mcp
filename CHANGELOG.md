@@ -1,5 +1,19 @@
 # Change Log
 
+## 1.8.2
+
+- Require Pyxel 3.0.8 or later so headless runs skip real-time waits by default while keeping the game's FPS, Cube physics and audio in sync.
+- Start on Windows with a non-UTF-8 code page, such as Japanese.
+- Treat `sys.exit()` like `pyxel.quit()`, with a failure status as an error.
+- Return results when a game leaves threads or child processes running.
+- Shorten long output in `run.log` to its first and last 32 KB.
+- Support `sys.stdout.reconfigure()` and `faulthandler` in scripts.
+- Interrupt endless Python loops on Windows and keep completed frames.
+- Return the error when its message contains undecodable text.
+- Explain how to add a package missing from the server environment.
+- Compare transparency in `diff_frames`.
+- Add a server icon and support Python 3.15.
+
 ## 1.8.1
 
 - Apply `random_seed` to `pyxel.noise` as well as Python and Pyxel random numbers. A game can still set its own noise seed.

@@ -32,13 +32,13 @@ def test_render_sound_to_wav(tmp_path):
     assert len(result["notes"]) >= 3  # c3, e3, g3
 
 
-def test_render_target_validation():
+def test_render_target_validation(tmp_path):
     # Both keys: validation error
     result = read_audio_run(
         {
             "script": str(SCRIPTS / "sound_demo.py"),
             "target": {"sound": 0, "music": 0},
-            "output_path": "/tmp/x.wav",
+            "output_path": str(tmp_path / "x.wav"),
         }
     )
     assert result["errors"][0]["phase"] == "validation"
@@ -56,13 +56,13 @@ def test_output_path_must_be_absolute():
     assert "absolute" in result["errors"][0]["message"]
 
 
-def test_render_empty_slot_warns():
+def test_render_empty_slot_warns(tmp_path):
     """Rendering an empty slot returns success with peak=0 and warning."""
     result = read_audio_run(
         {
             "script": str(SCRIPTS / "minimal.py"),
             "target": {"sound": 1},
-            "output_path": "/tmp/x.wav",
+            "output_path": str(tmp_path / "x.wav"),
         }
     )
     assert result["peak_amplitude"] == 0.0
@@ -89,13 +89,13 @@ def test_render_music_to_wav(tmp_path):
     assert result["duration_seconds"] > 0
 
 
-def test_render_empty_music_slot_warns():
+def test_render_empty_music_slot_warns(tmp_path):
     """An unpopulated music slot returns success with warning."""
     result = read_audio_run(
         {
             "script": str(SCRIPTS / "minimal.py"),
             "target": {"music": 1},
-            "output_path": "/tmp/empty_music.wav",
+            "output_path": str(tmp_path / "empty_music.wav"),
         }
     )
     assert any(
@@ -103,25 +103,25 @@ def test_render_empty_music_slot_warns():
     )
 
 
-def test_render_target_missing_keys():
+def test_render_target_missing_keys(tmp_path):
     """target with neither sound nor music key is a validation error."""
     result = read_audio_run(
         {
             "script": str(SCRIPTS / "sound_demo.py"),
             "target": {},
-            "output_path": "/tmp/x.wav",
+            "output_path": str(tmp_path / "x.wav"),
         }
     )
     assert result["errors"][0]["phase"] == "validation"
 
 
-def test_render_music_out_of_range():
+def test_render_music_out_of_range(tmp_path):
     """music slot index >= len(pyxel.musics) is a validation error."""
     result = read_audio_run(
         {
             "script": str(SCRIPTS / "music_demo.py"),
             "target": {"music": 9999},
-            "output_path": "/tmp/x.wav",
+            "output_path": str(tmp_path / "x.wav"),
         }
     )
     assert result["errors"][0]["phase"] == "validation"

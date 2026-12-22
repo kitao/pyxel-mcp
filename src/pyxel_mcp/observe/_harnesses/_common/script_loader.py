@@ -21,6 +21,18 @@ def resolve_script_path(script: str) -> Path:
     return p
 
 
+def describe_failure(exc: Exception) -> str:
+    """Explain a missing package, often installed only for the game itself."""
+    message = str(exc)
+    if isinstance(exc, ModuleNotFoundError) and exc.name and "." not in exc.name:
+        message += (
+            ". Scripts run in the Python environment of pyxel-mcp. If this is a "
+            "third-party package, add it to the server command, e.g. "
+            "uvx --with <package> --from pyxel-mcp pyxel-mcp, and restart the client."
+        )
+    return message
+
+
 def load_script_module(
     script_path: Path,
     *,

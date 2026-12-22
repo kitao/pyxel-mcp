@@ -25,7 +25,7 @@ uv run ruff check
 uv run ruff format --check
 ```
 
-CI checks the minimum Pyxel version on Python 3.11, the resolved version on Python 3.14, and both Ruff checks on Python 3.12.
+CI checks the minimum Pyxel version on Python 3.11, the resolved version on Python 3.14 and 3.15, and both Ruff checks on Python 3.12. A Windows job also runs the tests but does not block a release yet.
 Tag releases run the same checks before building or publishing.
 
 Notes:

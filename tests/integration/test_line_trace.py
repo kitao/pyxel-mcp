@@ -1,6 +1,5 @@
 """Observe game code between presentations through the public run tool."""
 
-import signal
 from textwrap import dedent
 
 import pytest
@@ -98,13 +97,7 @@ async def test_trace_captures_collision_before_reset_and_finishes_the_frame(tmp_
         ("pyxel.quit()", "ok"),
         ("pyxel.reset()", "ok"),
         ("raise ValueError('oops')", "crashed"),
-        pytest.param(
-            "while True: pass",
-            "timeout",
-            marks=pytest.mark.skipif(
-                not hasattr(signal, "setitimer"), reason="requires a POSIX timer"
-            ),
-        ),
+        ("while True: pass", "timeout"),
     ],
 )
 def test_trace_keeps_interruptions_separate_from_completed_frames(

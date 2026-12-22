@@ -22,7 +22,7 @@ For values that change before drawing, pass `trace` to `run`, for example `[{"li
 
 The game's FPS is preserved. For a video at that speed, set `fps: "game"` (the playback default is 30). With a `realtime` clock, allow at least the duration of the game plus startup time in `timeout`. Use `realtime: true` for scripts waiting for audio between frames.
 
-A script's `pyxel.quit()` or `pyxel.reset()` ends the run and preserves completed frames; a reset is not replayed. With manual loops each `flip()` completes a frame. On timeout, inspect the completed frames, `"end"` snapshots and traceback when available. A forced subprocess termination returns no observations. Cleanup errors are reported with the observations already taken. Use `inline: true` for PNG previews or rendered WAV audio. The result also gives a local path.
+A script's `pyxel.quit()`, `sys.exit()` or `pyxel.reset()` ends the run and preserves completed frames; a reset is not replayed. With manual loops each `flip()` completes a frame. On timeout, inspect the completed frames, `"end"` snapshots and traceback when available. A forced subprocess termination returns no observations. Cleanup errors are reported with the observations already taken. Use `inline: true` for PNG previews or rendered WAV audio. The result also gives a local path.
 
 ## Resources
 

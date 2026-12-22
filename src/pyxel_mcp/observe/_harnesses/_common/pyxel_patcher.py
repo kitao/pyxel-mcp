@@ -8,7 +8,7 @@ import operator
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -61,6 +61,19 @@ class PreLoopState:
     realtime_fps: int | None = None
     quit_requested: bool = False
     stop_call: str = STOP_CALLS[0]  # which call requested the stop
+    process: int = field(default_factory=os.getpid)
+
+    def request_exit(self, exc: SystemExit) -> str | None:
+        """Treat sys.exit() like pyxel.quit(). Return a message if it reports failure."""
+        if os.getpid() != self.process:
+            raise exc  # A forked helper ends on its own. Only the game reports.
+        self.quit_requested = True
+        self.stop_call = "sys.exit()"
+        if exc.code is None or exc.code == 0:
+            return None
+        if isinstance(exc.code, int):
+            return f"script exited with status {exc.code}"
+        return f"script exited: {exc.code}"
 
     def stop_notice(self, frames: int) -> str:
         notice = (

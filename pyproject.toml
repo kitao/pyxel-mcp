@@ -1,6 +1,6 @@
 [project]
 name = "pyxel-mcp"
-version = "1.8.1"
+version = "1.8.2"
 description = "MCP server for Pyxel, a retro game engine for Python. Provides headless tools to observe Pyxel programs."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,10 +26,11 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Games/Entertainment",
     "Topic :: Software Development :: Libraries",
 ]
-dependencies = ["mcp>=2.0.0,<3.0.0", "pyxel>=3.0.3", "numpy", "Pillow"]
+dependencies = ["mcp>=2.0.0,<3.0.0", "pyxel>=3.0.8", "numpy", "Pillow"]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio", "ruff"]

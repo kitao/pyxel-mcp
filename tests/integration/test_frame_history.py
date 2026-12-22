@@ -228,19 +228,21 @@ def test_undefined_condition_has_a_distinct_count_and_a_global_hint(tmp_path):
 
 @pytest.mark.parametrize("override", [None, "0", "1"])
 def test_frame_clock_discovery_and_run_override(override, monkeypatch):
-    import pyxel
-
     if override is None:
         monkeypatch.delenv("PYXEL_HEADLESS_STEP", raising=False)
     else:
         monkeypatch.setenv("PYXEL_HEADLESS_STEP", override)
     info = structured(pyxel_info())
-    steps = hasattr(pyxel.pyxel_binding, "_advance_headless_frame")
-    assert info["headless_frame_stepping"] is steps
-    mode = "step" if steps and override != "0" else "realtime"
+    assert info["headless_frame_stepping"] is True
+    mode = "realtime" if override == "0" else "step"
     assert info["default_clock"] == mode
     script = str(SCRIPTS / "minimal.py")
-    assert structured(run(script=script, frames=1))["clock"] == mode
+    # At 30 FPS, 600 frames would exceed the default 10-second timeout.
+    frames = 600 if override is None else 1
+    result = structured(run(script=script, frames=frames))
+    assert result["clock"] == mode
+    assert result["exit_status"] == "ok"
+    assert result["frame_count"] == frames
     assert (
         structured(run(script=script, frames=1, realtime=True))["clock"] == "realtime"
     )

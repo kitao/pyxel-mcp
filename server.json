@@ -4,16 +4,23 @@
   "title": "Pyxel MCP",
   "description": "MCP server for Pyxel, a retro game engine for Python",
   "websiteUrl": "https://github.com/kitao/pyxel-mcp",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/kitao/pyxel-mcp/main/docs/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
   "repository": {
     "url": "https://github.com/kitao/pyxel-mcp",
     "source": "github"
   },
-  "version": "1.8.1",
+  "version": "1.8.2",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "pyxel-mcp",
-      "version": "1.8.1",
+      "version": "1.8.2",
       "transport": {
         "type": "stdio"
       }

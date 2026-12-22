@@ -1,5 +1,7 @@
 """Tests for diff_frames tool."""
 
+from PIL import Image
+
 from tests.conftest import IMAGES
 
 
@@ -31,6 +33,23 @@ def test_one_pixel_diff():
     assert result["identical"] is False
     assert result["changed_pixels"] == 1
     assert result["region"] == {"x": 10, "y": 10, "w": 1, "h": 1}
+
+
+def test_transparency_counts_as_a_difference(tmp_path):
+    opaque, copy, cut = (tmp_path / f"{n}.png" for n in ("opaque", "copy", "cut"))
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(opaque)
+    sprite = Image.new("RGBA", (4, 4), (255, 0, 0, 255))
+    sprite.save(copy)
+    sprite.putpixel((2, 1), (255, 0, 0, 0))
+    sprite.save(cut)
+
+    same = compare_run({"frame_a": str(opaque), "frame_b": str(copy)})
+    assert same["identical"] is True
+
+    changed = compare_run({"frame_a": str(opaque), "frame_b": str(cut)})
+    assert changed["identical"] is False
+    assert changed["changed_pixels"] == 1
+    assert changed["region"] == {"x": 2, "y": 1, "w": 1, "h": 1}
 
 
 def test_size_mismatch_returns_nulls():

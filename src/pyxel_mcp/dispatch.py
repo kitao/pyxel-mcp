@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 from pyxel_mcp.contracts import RunResult
 from pyxel_mcp.observe._harnesses._common.error_capture import ErrorPhase, make_error
+from pyxel_mcp.observe._harnesses._common.output_log import OutputLog
+
+_POLL_SECONDS = 0.005
+_SHUTDOWN_SECONDS = 1.0
+_DRAIN_SECONDS = 0.2
+_READ_BYTES = 64 * 1024
 
 
 def _error(phase: ErrorPhase, message: str) -> dict[str, Any]:
@@ -67,12 +76,95 @@ def _normalize_run_result(result: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+class _OutputReader(threading.Thread):
+    """Drain one output pipe, keeping the beginning and the end.
+
+    Helper processes started by a game inherit the pipe and can outlive it, so
+    reading until the pipe closes could wait forever.
+    """
+
+    def __init__(self, pipe: IO[bytes]):
+        super().__init__(daemon=True)
+        self._pipe = pipe
+        self._log = OutputLog()
+        self._finished = False
+        self.start()
+
+    def run(self) -> None:
+        # Closing the pipe here also ends helpers that would keep writing.
+        with self._pipe:
+            while (data := self._pipe.read(_READ_BYTES)) and not self._finished:
+                self._log.append(data)
+
+    def finish(self, timeout: float = 0) -> str:
+        self.join(timeout)
+        self._finished = True
+        return self._log.text()
+
+
+def _exit_reason(returncode: int) -> str:
+    """Name the signal behind a negative code, e.g. SIGSEGV for a native crash."""
+    try:
+        return f"{returncode} ({signal.Signals(-returncode).name})"
+    except ValueError:
+        return str(returncode)
+
+
+def _execute(
+    cmd: list[str],
+    payload: str,
+    env: dict[str, str],
+    timeout: float,
+    result_path: Path,
+) -> subprocess.CompletedProcess[str]:
+    """Run the harness, waiting for that process alone and only until it is done.
+
+    Once the result exists, threads, exit handlers and finalizers left behind by
+    the game get a moment to finish instead of the rest of the timeout.
+    """
+    stdin = result_path.with_name("stdin")
+    stdin.write_text(payload, encoding="utf-8")
+    with stdin.open("rb") as source:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=source,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            bufsize=0,
+        )
+    readers = []
+    deadline = time.monotonic() + timeout
+    finished = False
+    try:
+        readers = [_OutputReader(proc.stdout), _OutputReader(proc.stderr)]
+        while proc.poll() is None:
+            if not finished and result_path.exists():
+                finished = True
+                deadline = time.monotonic() + _SHUTDOWN_SECONDS
+            elif time.monotonic() >= deadline:
+                if finished:
+                    break
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            time.sleep(_POLL_SECONDS)
+        returncode = proc.returncode or 0
+    finally:
+        proc.kill()  # No effect once the process has exited.
+        proc.wait()
+        output = [reader.finish(_DRAIN_SECONDS) for reader in readers]
+    return subprocess.CompletedProcess(cmd, returncode, *output)
+
+
 def dispatch(
     subcommand: str, payload: dict[str, Any], timeout: int = 60
 ) -> dict[str, Any]:
     cmd = [sys.executable, "-m", "pyxel_mcp.observe._harnesses.main", subcommand]
     try:
-        with tempfile.TemporaryDirectory(prefix="pyxel-mcp-dispatch-") as temp_root:
+        # On Windows a helper process left behind by the game can keep files
+        # open here. Failing to delete them must not replace a finished result.
+        with tempfile.TemporaryDirectory(
+            prefix="pyxel-mcp-dispatch-", ignore_cleanup_errors=True
+        ) as temp_root:
             # User code and native libraries may write anything to stdout,
             # including JSON from atexit handlers after the tool has finished.
             # Keep the result on a separate channel rather than guessing which
@@ -81,17 +173,7 @@ def dispatch(
             cmd.extend(["--result-file", str(result_path)])
             env = os.environ.copy()
             env.update({"TMPDIR": temp_root, "TMP": temp_root, "TEMP": temp_root})
-            proc = subprocess.run(
-                cmd,
-                input=json.dumps(payload),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                env=env,
-                check=False,
-            )
+            proc = _execute(cmd, json.dumps(payload), env, timeout, result_path)
             result_text = (
                 result_path.read_text(encoding="utf-8") if result_path.is_file() else ""
             )
@@ -112,7 +194,7 @@ def dispatch(
         return _error(ErrorPhase.SCRIPT_IMPORT, message)
 
     if proc.returncode != 0:
-        message = f"subprocess exited {proc.returncode}: {proc.stderr}"
+        message = f"subprocess exited {_exit_reason(proc.returncode)}: {proc.stderr}"
         if subcommand == "run":
             return _run_error(ErrorPhase.SCRIPT_IMPORT, message, log=proc.stderr)
         return _error(ErrorPhase.SCRIPT_IMPORT, message)

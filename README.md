@@ -27,18 +27,20 @@ To see what happened just before the player went back to the start, try
 
 ## Install
 
+> Version 1.8.2 is not on PyPI yet. Until it is released, use `pyxel-mcp` in place of `pyxel-mcp>=1.8.2` in the commands below.
+
 Register the stdio server with your client:
 
 ```bash
-claude mcp add --scope user pyxel -- uvx pyxel-mcp
+claude mcp add --scope user pyxel -- uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
 ```
 
 ```bash
-codex mcp add pyxel -- uvx pyxel-mcp
+codex mcp add pyxel -- uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
 ```
 
 ```bash
-gemini mcp add pyxel uvx pyxel-mcp
+gemini mcp add pyxel uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
 ```
 
 For Cursor (`~/.cursor/mcp.json`), a project-scoped Claude Code `.mcp.json`, or any other client that reads the common JSON format, add:
@@ -48,13 +50,13 @@ For Cursor (`~/.cursor/mcp.json`), a project-scoped Claude Code `.mcp.json`, or 
   "mcpServers": {
     "pyxel": {
       "command": "uvx",
-      "args": ["pyxel-mcp"]
+      "args": ["--from", "pyxel-mcp>=1.8.2", "pyxel-mcp"]
     }
   }
 }
 ```
 
-VS Code uses `.vscode/mcp.json` with a top-level `servers` key and `"type": "stdio"`; Codex CLI can also be configured in `~/.codex/config.toml` as `[mcp_servers.pyxel]`. Run `uvx pyxel-mcp install` to print every variant.
+VS Code uses `.vscode/mcp.json` with a top-level `servers` key and `"type": "stdio"`; Codex CLI can also be configured in `~/.codex/config.toml` as `[mcp_servers.pyxel]`. Run `uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp install` to print every variant.
 
 Claude Code users can instead install the [pyxel-skill](https://github.com/kitao/pyxel-skill) plugin, which registers this server together with the skill that teaches agents how to use it:
 
@@ -68,7 +70,7 @@ Restart the client after changing its configuration. The server writes this diag
 [pyxel-mcp] starting - 9 tools
 ```
 
-Python 3.11+ is required, and Pyxel >= 3.0.3 is installed as a dependency. Script tools execute local Python in subprocesses to isolate Pyxel state, but they do not sandbox untrusted code. See [SECURITY.md](https://github.com/kitao/pyxel-mcp/blob/main/SECURITY.md).
+Python 3.11+ is required, and Pyxel >= 3.0.8 is installed as a dependency. Script tools execute local Python in subprocesses to isolate Pyxel state, but they do not sandbox untrusted code. See [SECURITY.md](https://github.com/kitao/pyxel-mcp/blob/main/SECURITY.md).
 
 ## Tools
 
@@ -86,13 +88,13 @@ Pass a local file path as `script`. The four asset readers also accept a `.pyxre
 | `read_audio` | A sound or music WAV at its full length (up to 60 seconds; endless loops render 10), with duration, peak amplitude, and tracker fields. Set `inline: true` to receive WAV audio in the reply (up to 4 MiB). |
 | `diff_frames` | Pixel differences between two PNG files. |
 
-Every tool declares input and output schemas. A result includes `ok` and `errors`, with unsuccessful observations flagged as MCP tool errors. Syntax issues appear under `issues`. Inspect `log` for game output and `warnings` for capture details.
+Every tool declares input and output schemas. A result includes `ok` and `errors`, with unsuccessful observations flagged as MCP tool errors. Syntax issues appear under `issues`. Inspect `log` for game output, shortened to its first and last 32 KB when longer, and `warnings` for capture details.
 
-Game scripts run in their own directory with their enclosing resources available. With `pyxel.run()` the MCP drives update and draw. With `pyxel.show()` it observes the displayed image. In manual loops each call to `pyxel.flip()` completes a frame. The frame budget, stop condition, and snapshots apply to all three forms. An explicit `pyxel.quit()` or `pyxel.reset()` ends the run and retains the last completed frame. When the harness handles a timeout, it returns completed frames and their snapshots. On macOS and Linux, an interrupted Python callback also gets a traceback showing where it stopped.
+Game scripts run in their own directory with their enclosing resources available. With `pyxel.run()` the MCP drives update and draw. With `pyxel.show()` it observes the displayed image. In manual loops each call to `pyxel.flip()` completes a frame. The frame budget, stop condition, and snapshots apply to all three forms. An explicit `pyxel.quit()` or `pyxel.reset()` ends the run and retains the last completed frame. `sys.exit()` does the same, and a non-zero status or a message is reported as an error. When the harness handles a timeout, it returns completed frames and their snapshots, with a traceback showing where an interrupted Python callback stopped.
 
-Observations preserve the game's FPS, including its effect on Cube physics. On engines with headless frame stepping, audio advances with each presented frame. This includes a `pyxel.flip()` inside an update or draw callback. Use `realtime: true` when a script waits for audio to finish between frames or relies on elapsed wall time. To use real time for every request, set `PYXEL_HEADLESS_STEP=0` in the MCP server environment.
+By default, `run` skips real-time waits and preserves the game's FPS for Cube physics. Audio advances with each presented frame, including a `pyxel.flip()` inside an update or draw callback. Use `realtime: true` when a script waits for audio to finish between frames or relies on elapsed wall time. To use real time for every request, set `PYXEL_HEADLESS_STEP=0` in the MCP server environment.
 
-Check `pyxel_info.default_clock` before a long run and `run.clock` for the clock used. With `realtime`, allow more than 20 seconds for 600 frames at 30 FPS. Engines without `headless_frame_stepping` always use real time. If a callback itself calls `pyxel.flip()` on one of these engines, the tool reports the unsupported operation and retains the frames observed before it.
+Check `pyxel_info.default_clock` before a long run and `run.clock` for the clock used. With `realtime`, allow more than 20 seconds for 600 frames at 30 FPS.
 
 Use `inline: true` to see a screen or asset PNG or hear a WAV in a compatible client. For screenshots, omit paths with `frame`, `last`, or a list of up to 12 frame indices. The reply includes temporary paths for follow-up tools and embeds up to 12 PNGs in total. Range strings require an explicit `output_pattern`.
 
@@ -138,7 +140,7 @@ In `10_platformer`, a collision sends the player back to the start before the ga
 }
 ```
 
-With the example in Pyxel 3.0.6, this returns frames 54, 55, and 56. The player's x coordinate goes from 106 to 108 to 0. Try jumping on frame 45 instead, releasing space on frame 46, and compare `until_met`. If the condition never matches, `last` still returns the final frames.
+With the example in Pyxel 3.0.8, this returns frames 54, 55, and 56. The player's x coordinate goes from 106 to 108 to 0. Try jumping on frame 45 instead, releasing space on frame 46, and compare `until_met`. If the condition never matches, `last` still returns the final frames.
 
 Use `last` (1–12) for a short history of completed frames. It reads stored state without evaluating properties. Use `frame: "end"` to read a property once on normal completion. State paths start on the bound update object. Use `__main__.` for script globals. Check `until_unresolved_frames` and `log` if an expected condition never fired.
 
@@ -158,7 +160,7 @@ Compare `before` and `values` in each event. The summary counts all observed tra
 
 ### What happened before the reset?
 
-The screen shows where the player reappeared. To see where the collision happened, replace the `until` field above with the `trace` field below. In Pyxel 3.0.6, line 242 of `10_platformer.py` calls `game_over()` inside the enemy loop. Check the line in your installed example if you use a different version.
+The screen shows where the player reappeared. To see where the collision happened, replace the `until` field above with the `trace` field below. In Pyxel 3.0.8, line 242 of `10_platformer.py` calls `game_over()` inside the enemy loop. Check the line in your installed example if you use a different version.
 
 ```json
 {
@@ -191,17 +193,16 @@ Discover examples with `pyxel_info`. Append its returned `name` to
 
 ## Update
 
-`uvx` caches packages. Force a refresh with:
+Restart the client and check `pyxel_info`. Pyxel 3.0.8 or later supports fast headless runs. The default clock is `step` unless you requested real time.
 
-```bash
-uvx --refresh-package pyxel-mcp --refresh-package pyxel pyxel-mcp install
-```
+If an older registration still launches a previously installed `uv` tool, use the [server command above](#install) in that registration. Refreshing the download cache alone leaves installed tools unchanged.
 
 ## Troubleshooting
 
 - If tools do not appear, look for the `starting - 9 tools` diagnostic and restart the client.
 - If `run` fails, inspect `errors`, `exit_status`, and `log`.
-- If `run` times out, inspect the traceback when available. Increase `timeout` for longer observations. On Windows, a callback that never returns can require terminating the subprocess, which discards its observations.
+- If `run` times out, inspect the traceback when available. Increase `timeout` for longer observations. A callback blocked in native code, such as a long `time.sleep()` on Windows, can require terminating the subprocess, which discards its observations.
+- If a script needs another package, add it to the server command, for example `uvx --with <package> --from "pyxel-mcp>=1.8.2" pyxel-mcp`, and restart the client. Scripts run in the server's Python environment, not in the game's own virtual environment.
 - If a script cannot find an asset, check the path relative to the script file, not to the client's working directory.
 - If a validation category is unfamiliar, read `pyxel://validation-patterns`.
 

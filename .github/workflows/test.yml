@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.14"]
+        python-version: ["3.11", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v7
@@ -32,5 +32,19 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --extra dev
       - if: matrix.python-version == '3.11'
-        run: uv pip install "pyxel==3.0.3"
+        run: uv pip install "pyxel==3.0.8"
       - run: .venv/bin/python -m pytest -q
+
+  # Not a release gate until it has passed on a hosted runner.
+  windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.14"
+      - run: uv sync --extra dev
+      - run: uv run --no-sync python -m pytest -q

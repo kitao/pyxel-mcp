@@ -9,10 +9,34 @@ from PIL import Image
 
 from tests.conftest import SCRIPTS
 
+_HARNESS = "pyxel_mcp.observe._harnesses.main"
 
-def _run(subcommand: str, payload: dict) -> dict:
+# Windows has no SIGALRM. Remove the POSIX timer to exercise that code path
+# on every platform.
+_WITHOUT_SIGALRM = f"""
+import runpy, signal
+vars(signal).pop("setitimer", None)
+runpy.run_module({_HARNESS!r}, run_name="__main__", alter_sys=True)
+"""
+
+both_deadline_timers = pytest.mark.parametrize(
+    "posix_timer",
+    [
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                not hasattr(signal, "setitimer"), reason="requires a POSIX timer"
+            ),
+        ),
+        False,
+    ],
+)
+
+
+def _run(subcommand: str, payload: dict, *, posix_timer: bool = True) -> dict:
+    harness = ["-m", _HARNESS] if posix_timer else ["-c", _WITHOUT_SIGALRM]
     proc = subprocess.run(
-        [sys.executable, "-m", "pyxel_mcp.observe._harnesses.main", subcommand],
+        [sys.executable, *harness, subcommand],
         input=json.dumps(payload),
         capture_output=True,
         text=True,
@@ -579,8 +603,10 @@ def test_reset_stops_like_quit_instead_of_restarting_the_harness(tmp_path):
     assert result["snapshots"][0]["values"] == {"n": 3}
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
-def test_hung_update_times_out_with_completed_frames_and_location(tmp_path):
+@both_deadline_timers
+def test_hung_update_times_out_with_completed_frames_and_location(
+    tmp_path, posix_timer
+):
     script = tmp_path / "hang.py"
     script.write_text(
         "import pyxel\npyxel.init(8, 8)\nn = 0\n"
@@ -603,6 +629,7 @@ def test_hung_update_times_out_with_completed_frames_and_location(tmp_path):
                 {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]},
             ],
         },
+        posix_timer=posix_timer,
     )
     assert result["ok"] is False
     assert result["exit_status"] == "timeout"
@@ -643,19 +670,23 @@ def test_frame_budget_beyond_timeout_returns_partial_run(tmp_path):
     assert result["errors"][0]["phase"] == "game_loop"
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
-def test_hung_import_times_out_as_script_import(tmp_path):
+@both_deadline_timers
+def test_hung_import_times_out_as_script_import(tmp_path, posix_timer):
     script = tmp_path / "import_hang.py"
     script.write_text("import pyxel\npyxel.init(8, 8)\nwhile True:\n    pass\n")
-    result = _run("run", {"script": str(script), "frames": 10, "timeout": 1})
+    result = _run(
+        "run",
+        {"script": str(script), "frames": 10, "timeout": 1},
+        posix_timer=posix_timer,
+    )
     assert result["exit_status"] == "timeout"
     assert result["frame_count"] == 0 and result["snapshots"] == []
     assert result["errors"][0]["phase"] == "script_import"
     assert result["errors"][0]["path"] == str(script.resolve())
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
-def test_hung_manual_loop_keeps_last_presented_frame(tmp_path):
+@both_deadline_timers
+def test_hung_manual_loop_keeps_last_presented_frame(tmp_path, posix_timer):
     script = tmp_path / "flip_hang.py"
     script.write_text(
         "import pyxel\npyxel.init(8, 8)\nfor n in range(3):\n"
@@ -672,10 +703,88 @@ def test_hung_manual_loop_keeps_last_presented_frame(tmp_path):
                 {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]}
             ],
         },
+        posix_timer=posix_timer,
     )
     assert result["exit_status"] == "timeout"
     assert result["frame_count"] == 3
     assert result["snapshots"][0]["grid"] == [[3]]
+
+
+_HANG = "def hang():\n    while True:\n        pass\n"
+_HANG_IN_A_LOOP = f"""{_HANG}
+def main():
+    for n in range(3):
+        pyxel.cls(n + 1)
+        pyxel.flip()
+    hang()
+"""
+_HANG_IN_A_CALLBACK = f"""{_HANG}
+def update():
+    try:
+        if pyxel.frame_count == 3:
+            hang()
+    except BaseException:
+        sys.exit()
+pyxel.run(update, lambda: pyxel.cls(pyxel.frame_count + 1))
+"""
+
+
+@both_deadline_timers
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"{_HANG_IN_A_LOOP}try:\n    main()\nfinally:\n    sys.exit()\n",
+        f"{_HANG_IN_A_LOOP}try:\n    main()\nexcept:\n    sys.exit(1)\n",
+        f"{_HANG_IN_A_LOOP}try:\n    main()\nfinally:\n    pyxel.quit()\n",
+        _HANG_IN_A_CALLBACK,
+    ],
+    ids=["finally", "except", "quit", "callback"],
+)
+def test_exit_during_a_timeout_is_still_a_timeout(tmp_path, body, posix_timer):
+    script = tmp_path / "hang.py"
+    script.write_text(f"import sys, pyxel\npyxel.init(8, 8)\n{body}")
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 10,
+            "timeout": 1,
+            "snapshots": [
+                {"kind": "screen_grid", "frame": "end", "bbox": [0, 0, 1, 1]}
+            ],
+        },
+        posix_timer=posix_timer,
+    )
+    assert result["ok"] is False
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 3
+    assert result["snapshots"][0]["grid"] == [[3]]
+    (error,) = result["errors"]
+    assert "in hang" in error["traceback"]
+
+
+@both_deadline_timers
+def test_exit_does_not_hide_hung_cleanup(tmp_path, posix_timer):
+    script = tmp_path / "cleanup.py"
+    script.write_text(
+        f"import sys, pyxel\npyxel.init(8, 8)\n{_HANG}"
+        "try:\n"
+        "    try:\n"
+        "        pyxel.run(lambda: None, lambda: pyxel.cls(1))\n"
+        "    finally:\n"
+        "        hang()\n"
+        "finally:\n"
+        "    sys.exit()\n"
+    )
+    result = _run(
+        "run",
+        {"script": str(script), "frames": 3, "timeout": 1},
+        posix_timer=posix_timer,
+    )
+    assert result["ok"] is False
+    assert result["exit_status"] == "timeout"
+    assert result["frame_count"] == 3
+    assert "in hang" in result["errors"][0]["traceback"]
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="requires a POSIX timer")
