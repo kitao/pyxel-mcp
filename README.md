@@ -27,12 +27,10 @@ To see what happened just before the player went back to the start, try
 
 ## Install
 
-> Version 1.8.2 is not on PyPI yet. Until it is released, use `pyxel-mcp` in place of `pyxel-mcp>=1.8.2` in the commands below.
-
 Register the stdio server with your client:
 
 ```bash
-claude mcp add --scope user pyxel -- uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
+claude mcp add --scope user pyxel "--" uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
 ```
 
 ```bash
@@ -40,7 +38,7 @@ codex mcp add pyxel -- uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
 ```
 
 ```bash
-gemini mcp add pyxel uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
+gemini mcp add --scope user pyxel uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp
 ```
 
 For Cursor (`~/.cursor/mcp.json`), a project-scoped Claude Code `.mcp.json`, or any other client that reads the common JSON format, add:

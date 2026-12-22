@@ -9,13 +9,14 @@ from pyxel_mcp.observe._harnesses._common.analyzers.palette import analyze_palet
 @pytest.fixture(autouse=True)
 def _restore_state():
     try:
-        original = list(pyxel.colors)
         pyxel.images[0].cls(0)
     except Exception:
         pyxel.init(8, 8, headless=True)
-        original = list(pyxel.colors)
+    # Another test in this process may have extended the palette.
+    while len(pyxel.colors) > pyxel.NUM_COLORS:
+        pyxel.colors.pop()
     yield
-    while len(pyxel.colors) > len(original):
+    while len(pyxel.colors) > pyxel.NUM_COLORS:
         pyxel.colors.pop()
     pyxel.images[0].cls(0)
 

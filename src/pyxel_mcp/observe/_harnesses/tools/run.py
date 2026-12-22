@@ -138,37 +138,33 @@ class _DeadlineAlarm:
         signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-def _set_async_exception(thread_id: int, exception: type[BaseException] | None) -> None:
-    import ctypes
-
-    ctypes.pythonapi.PyThreadState_SetAsyncExc(
-        ctypes.c_ulong(thread_id), exception and ctypes.py_object(exception)
-    )
-
-
 class _DeadlineWatchdog:
     """The same interrupt for Windows, which has no SIGALRM.
 
     A thread raises the exception in the main thread between two bytecodes. It
-    cannot interrupt a blocking native call such as a long time.sleep().
+    cannot interrupt a blocking native call such as a long time.sleep(). The
+    threads share plain flags, since an exception arriving at any point could
+    leave a lock held or release it twice.
     """
 
     def __init__(self, deadline: float):
         self._armed = False
         self._deadline = deadline
         self._main: int | None = None
-        # Held while checking the flag and raising, so that disarm() can
-        # withdraw an exception that has not reached the main thread yet.
-        # Reentrant, because that exception can also arrive inside disarm().
-        self._raising = threading.RLock()
+        self._raising = False
 
     def _watch(self, thread_id: int) -> None:
+        import ctypes
+
         time.sleep(max(self._deadline - time.monotonic(), 0))
         while True:
-            with self._raising:
-                if self._armed:
-                    self._armed = False
-                    _set_async_exception(thread_id, _DeadlineExceeded)
+            self._raising = True
+            if self._armed:
+                self._armed = False
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                    ctypes.c_ulong(thread_id), ctypes.py_object(_DeadlineExceeded)
+                )
+            self._raising = False
             time.sleep(0.01)
 
     def arm(self) -> None:
@@ -182,10 +178,14 @@ class _DeadlineWatchdog:
             ).start()
 
     def disarm(self) -> None:
+        # Wait for a raise in progress, so that it arrives here and not later.
+        # Python delivers it when a loop jumps back. Do not withdraw it instead,
+        # since that makes sys.settrace() hang on Python 3.11.
         self._armed = False
-        if self._main is not None:
-            with self._raising:
-                _set_async_exception(self._main, None)
+        while self._raising:
+            time.sleep(0)
+        for _ in range(2):
+            pass
 
 
 def _deadline_alarm(deadline: float) -> _DeadlineAlarm | _DeadlineWatchdog:

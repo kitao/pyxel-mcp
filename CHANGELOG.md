@@ -2,7 +2,7 @@
 
 ## 1.8.2
 
-- Require Pyxel 3.0.8 or later so headless runs skip real-time waits by default while keeping the game's FPS, Cube physics and audio in sync.
+- Require Pyxel 3.0.8 or later, so headless runs skip real-time waits.
 - Start on Windows with a non-UTF-8 code page, such as Japanese.
 - Treat `sys.exit()` like `pyxel.quit()`, with a failure status as an error.
 - Return results when a game leaves threads or child processes running.
@@ -11,6 +11,7 @@
 - Interrupt endless Python loops on Windows and keep completed frames.
 - Return the error when its message contains undecodable text.
 - Explain how to add a package missing from the server environment.
+- Register the Gemini CLI server for the user instead of one folder.
 - Compare transparency in `diff_frames`.
 - Add a server icon and support Python 3.15.
 

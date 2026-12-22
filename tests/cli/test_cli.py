@@ -101,9 +101,9 @@ def test_install_lists_verified_client_commands_and_paths(capsys):
     cli.main(["install"])
     out = capsys.readouterr().out
     server = 'uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp'
-    assert f"claude mcp add --scope user pyxel -- {server}" in out
+    assert f'claude mcp add --scope user pyxel "--" {server}' in out
     assert f"codex mcp add pyxel -- {server}" in out
-    assert f"gemini mcp add pyxel {server}" in out
+    assert f"gemini mcp add --scope user pyxel {server}" in out
     assert ".mcp.json" in out
     assert "~/.cursor/mcp.json" in out
     assert "~/.codex/config.toml" in out and "[mcp_servers.pyxel]" in out
@@ -158,3 +158,5 @@ def test_readme_contains_cli_install_snippet_verbatim():
     """README and CLI must not drift; the CLI constant is the single source."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert cli._INSTALL_SNIPPET in readme
+    for _, command in cli._CLIENT_COMMANDS:
+        assert command in readme

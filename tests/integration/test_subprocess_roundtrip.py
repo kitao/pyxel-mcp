@@ -764,6 +764,37 @@ def test_exit_during_a_timeout_is_still_a_timeout(tmp_path, body, posix_timer):
 
 
 @both_deadline_timers
+@pytest.mark.parametrize("hangs", [False, True])
+def test_trace_and_deadline_work_together(tmp_path, hangs, posix_timer):
+    # Python 3.11 traces every line through the same check that delivers the
+    # deadline, so a timer that disturbs it stops the script for good.
+    script = tmp_path / "traced.py"
+    script.write_text(
+        "import pyxel\npyxel.init(8, 8)\nn = 0\n"
+        "def update():\n"
+        "    global n\n"
+        "    n += 1\n"
+        f"    while {hangs} and n == 4: pass\n"
+        "pyxel.run(update, lambda: pyxel.cls(1))\n"
+    )
+    result = _run(
+        "run",
+        {
+            "script": str(script),
+            "frames": 6,
+            "timeout": 1,
+            "snapshots": [{"kind": "state", "last": 1, "attrs": ["n"]}],
+            "trace": [{"line": 6, "attrs": ["n"], "last": 1}],
+        },
+        posix_timer=posix_timer,
+    )
+    assert result["exit_status"] == ("timeout" if hangs else "ok")
+    assert result["frame_count"] == (3 if hangs else 6)
+    assert result["snapshots"][0]["values"] == {"n": 3 if hangs else 6}
+    assert result["trace"][0]["hits"] == (4 if hangs else 6)
+
+
+@both_deadline_timers
 def test_exit_does_not_hide_hung_cleanup(tmp_path, posix_timer):
     script = tmp_path / "cleanup.py"
     script.write_text(

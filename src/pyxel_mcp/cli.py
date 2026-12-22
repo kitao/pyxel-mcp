@@ -26,9 +26,10 @@ _INSTALL_SNIPPET = textwrap.dedent("""\
 
 _SERVER_COMMAND = 'uvx --from "pyxel-mcp>=1.8.2" pyxel-mcp'
 _CLIENT_COMMANDS = [
-    ("Claude Code", f"claude mcp add --scope user pyxel -- {_SERVER_COMMAND}"),
+    # PowerShell removes an unquoted -- when it runs the npm version of claude.
+    ("Claude Code", f'claude mcp add --scope user pyxel "--" {_SERVER_COMMAND}'),
     ("Codex CLI", f"codex mcp add pyxel -- {_SERVER_COMMAND}"),
-    ("Gemini CLI", f"gemini mcp add pyxel {_SERVER_COMMAND}"),
+    ("Gemini CLI", f"gemini mcp add --scope user pyxel {_SERVER_COMMAND}"),
 ]
 
 _CLIENT_FILES = [
